@@ -54,6 +54,10 @@ Use clear commit messages that describe the change.
 
 Maintainers may request changes or additional tests before merging.
 
+## Dependency Updates
+
+Dependabot checks Docker base images and GitHub Actions weekly. Dependency pull requests should be tested with the normal build and container startup checks before merging.
+
 ## Reporting Bugs
 
 Use the bug report template and include:
