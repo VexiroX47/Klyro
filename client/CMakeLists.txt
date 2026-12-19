@@ -11,6 +11,7 @@ find_package(glfw3 REQUIRED)
 find_package(glm REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(httplib CONFIG QUIET)
+find_package(OpenSSL REQUIRED)
 find_path(CGLTF_INCLUDE_DIR NAMES cgltf.h REQUIRED)
 find_path(STB_INCLUDE_DIR NAMES stb_image.h REQUIRED)
 
@@ -59,7 +60,15 @@ target_include_directories(klyro-client PRIVATE
     "${CGLTF_INCLUDE_DIR}"
     "${STB_INCLUDE_DIR}"
 )
-target_link_libraries(klyro-client PRIVATE OpenGL::GL glfw glm::glm ${KLYRO_HTTP_TARGET} nlohmann_json::nlohmann_json)
+target_link_libraries(klyro-client PRIVATE
+    OpenGL::GL
+    glfw
+    glm::glm
+    ${KLYRO_HTTP_TARGET}
+    nlohmann_json::nlohmann_json
+    OpenSSL::SSL
+    OpenSSL::Crypto
+)
 
 add_custom_command(TARGET klyro-client POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
