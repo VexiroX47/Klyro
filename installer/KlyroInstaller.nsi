@@ -6,6 +6,10 @@
 !define VERSION "1.0.0"
 !endif
 
+!ifndef EXEPATH
+!define EXEPATH "build\client\klyro-client.exe"
+!endif
+
 !include "MUI2.nsh"
 
 Name "Klyro"
@@ -43,7 +47,7 @@ Section "Klyro Desktop Client" SecMain
     SectionIn RO
 
     SetOutPath "$INSTDIR"
-    File "build\client\klyro-client.exe"
+    File "${EXEPATH}"
 
     SetOutPath "$INSTDIR\assets"
     File /r "client\assets\*.*"
