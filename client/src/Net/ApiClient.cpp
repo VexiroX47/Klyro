@@ -1,4 +1,3 @@
-#define CPPHTTPLIB_OPENSSL_SUPPORT
 #include "ApiClient.h"
 
 #include <httplib.h>
