@@ -242,6 +242,20 @@ static int RunApp()
     float hitFlash = 0.0f;     // > 0 while the crosshair is red after a hit
     float bobPhase = 0.0f;
 
+    // --- In-game menu + chat (Roblox style) ---
+    bool menuOpen = false;           // the Resume / Leave Game panel
+    bool chatOpen = false;           // chat box open and taking keyboard input
+    bool cursorCaptured = false;     // mirrors window.SetCursorCaptured so we only call it on changes
+    bool slashWasDown = false;
+    bool enterWasDown = false;
+    bool fireSuppress = false;       // true after a UI click, until the mouse button is released
+    std::string chatInput;
+    std::vector<std::string> chatLog;   // already wrapped, one entry per line
+    float chatShowTimer = 0.0f;         // recent messages stay visible for a few seconds after chatting
+    const size_t chatMaxInput = 80;
+    const size_t chatLineChars = 40;    // characters per chat line before wrapping
+    const int chatVisibleLines = 8;
+
     // Sky / lighting settings
     const glm::vec3 ambientSky(0.45f, 0.45f, 0.70f);     // colour of the light coming from above
     const glm::vec3 groundBounce(0.25f, 0.30f, 0.22f);   // colour of light bounced up from the ground
@@ -260,80 +274,241 @@ static int RunApp()
 
         window.PollEvents();
 
-        bool escapeDown = window.IsKeyDown(GLFW_KEY_ESCAPE);
-        if (escapeDown && !escapeWasDown && !homeScreen)
-        {
-            homeScreen = true;
-            window.SetCursorCaptured(false);
-        }
-        escapeWasDown = escapeDown;
+        const int screenWidth = window.GetWidth();
+        const int screenHeight = window.GetHeight();
 
         glm::vec2 mousePosition = window.GetMousePosition();
+        glm::vec2 mouseDelta = window.GetMouseDelta();
         bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
         bool mousePressed = mouseDown && !mouseWasDown;
         mouseWasDown = mouseDown;
+        if (!mouseDown)
+        {
+            fireSuppress = false;
+        }
+
+        // --- In-game UI layout (everything scales with the window height) ---
+        const float ui = static_cast<float>(screenHeight) / 720.0f;
+        const float btnSize = 42.0f * ui;
+        const float btnGap = 8.0f * ui;
+        const float btnY = 12.0f * ui;
+        const float menuBtnX = 12.0f * ui;
+        const float chatBtnX = menuBtnX + btnSize + btnGap;
+
+        const float pausePanelW = 340.0f * ui;
+        const float pausePanelH = 230.0f * ui;
+        const float pausePanelX = (screenWidth - pausePanelW) * 0.5f;
+        const float pausePanelY = (screenHeight - pausePanelH) * 0.5f;
+        const float pauseBtnW = pausePanelW - 60.0f * ui;
+        const float pauseBtnH = 48.0f * ui;
+        const float pauseBtnX = pausePanelX + 30.0f * ui;
+        const float resumeBtnY = pausePanelY + 84.0f * ui;
+        const float leaveBtnY = resumeBtnY + pauseBtnH + 16.0f * ui;
+
+        const float chatX = 12.0f * ui;
+        const float chatY = btnY + btnSize + 10.0f * ui;
+        const float chatW = 400.0f * ui;
+        const float chatLineH = 20.0f * ui;
+        const float chatBoxH = chatVisibleLines * chatLineH + 12.0f * ui;
+        const float chatInputH = 30.0f * ui;
+
+        auto inside = [&](float x, float y, float w, float h)
+        {
+            return mousePosition.x >= x && mousePosition.x <= x + w &&
+                   mousePosition.y >= y && mousePosition.y <= y + h;
+        };
+
+        // --- Escape: close chat, otherwise open/close the menu ---
+        bool escapeDown = window.IsKeyDown(GLFW_KEY_ESCAPE);
+        if (escapeDown && !escapeWasDown && !homeScreen)
+        {
+            if (chatOpen)
+            {
+                chatOpen = false;
+            }
+            else
+            {
+                menuOpen = !menuOpen;
+            }
+        }
+        escapeWasDown = escapeDown;
+
+        // --- "/" or Enter opens chat; Enter while typing sends the message ---
+        bool slashDown = window.IsKeyDown(GLFW_KEY_SLASH);
+        bool enterDown = window.IsKeyDown(GLFW_KEY_ENTER);
+        bool openedChatThisFrame = false;
+        if (!homeScreen && !menuOpen)
+        {
+            if (!chatOpen && ((slashDown && !slashWasDown) || (enterDown && !enterWasDown)))
+            {
+                chatOpen = true;
+                chatInput.clear();
+                openedChatThisFrame = true;
+            }
+            else if (chatOpen && enterDown && !enterWasDown)
+            {
+                if (!chatInput.empty())
+                {
+                    // TODO: also send to the server once we hook up ApiClient (POST /api/v1/messages)
+                    const KlyroUser& me = api.CurrentUser();
+                    std::string text = (me.displayName.empty() ? std::string("GUEST") : me.displayName) +
+                                       ": " + chatInput;
+                    bool firstLine = true;
+                    while (!text.empty())
+                    {
+                        size_t take = std::min(text.size(), chatLineChars);
+                        chatLog.push_back((firstLine ? "" : "  ") + text.substr(0, take));
+                        text.erase(0, take);
+                        firstLine = false;
+                    }
+                    if (chatLog.size() > 100)
+                    {
+                        chatLog.erase(chatLog.begin(), chatLog.begin() + (chatLog.size() - 100));
+                    }
+                    chatShowTimer = 8.0f;
+                }
+                chatInput.clear();
+                chatOpen = false;
+            }
+        }
+        slashWasDown = slashDown;
+        enterWasDown = enterDown;
+
+        // --- Clicks on the in-game buttons and the menu panel ---
+        // (these only work while the cursor is free: menu/chat open, or Left Alt held)
+        if (!homeScreen && mousePressed && !cursorCaptured)
+        {
+            if (inside(menuBtnX, btnY, btnSize, btnSize))
+            {
+                menuOpen = !menuOpen;
+                if (menuOpen) chatOpen = false;
+                mousePressed = false;
+                fireSuppress = true;
+            }
+            else if (inside(chatBtnX, btnY, btnSize, btnSize))
+            {
+                chatOpen = !chatOpen;
+                if (chatOpen)
+                {
+                    menuOpen = false;
+                    chatInput.clear();
+                }
+                mousePressed = false;
+                fireSuppress = true;
+            }
+            else if (menuOpen)
+            {
+                if (inside(pauseBtnX, resumeBtnY, pauseBtnW, pauseBtnH))
+                {
+                    menuOpen = false;
+                }
+                else if (inside(pauseBtnX, leaveBtnY, pauseBtnW, pauseBtnH))
+                {
+                    menuOpen = false;
+                    chatOpen = false;
+                    homeScreen = true;
+                }
+                mousePressed = false;   // don't let this click fall through to the home screen
+                fireSuppress = true;
+            }
+        }
 
         std::string typedText = window.ConsumeTypedText();
         if (!typedText.empty())
         {
-            if (activeTextField == 0)
-                loginUsername += typedText;
-            else if (activeTextField == 1)
-                loginPassword += typedText;
-            else if (activeTextField == 2)
-                signupDisplayName += typedText;
-            if (loginUsername.size() > 32) loginUsername.resize(32);
-            if (loginPassword.size() > 128) loginPassword.resize(128);
-            if (signupDisplayName.size() > 32) signupDisplayName.resize(32);
+            if (authScreen)
+            {
+                if (activeTextField == 0)
+                    loginUsername += typedText;
+                else if (activeTextField == 1)
+                    loginPassword += typedText;
+                else if (activeTextField == 2)
+                    signupDisplayName += typedText;
+                if (loginUsername.size() > 32) loginUsername.resize(32);
+                if (loginPassword.size() > 128) loginPassword.resize(128);
+                if (signupDisplayName.size() > 32) signupDisplayName.resize(32);
+            }
+            else if (chatOpen && !openedChatThisFrame)
+            {
+                for (char ch : typedText)
+                {
+                    if (ch != '\n' && ch != '\r')
+                        chatInput += ch;
+                }
+                if (chatInput.size() > chatMaxInput) chatInput.resize(chatMaxInput);
+            }
         }
 
         bool backspaceDown = window.IsKeyDown(GLFW_KEY_BACKSPACE);
         if (backspaceDown && !backspaceWasDown)
         {
-            std::string* field = activeTextField == 0 ? &loginUsername :
-                                 activeTextField == 1 ? &loginPassword :
-                                 &signupDisplayName;
-            if (!field->empty())
-                field->pop_back();
+            if (authScreen)
+            {
+                std::string* field = activeTextField == 0 ? &loginUsername :
+                                     activeTextField == 1 ? &loginPassword :
+                                     &signupDisplayName;
+                if (!field->empty())
+                    field->pop_back();
+            }
+            else if (chatOpen && !chatInput.empty())
+            {
+                chatInput.pop_back();
+            }
         }
         backspaceWasDown = backspaceDown;
+
+        // --- Mouse capture: only look around when no UI is open (hold Left Alt for a free cursor) ---
+        bool altDown = window.IsKeyDown(GLFW_KEY_LEFT_ALT);
+        bool wantCaptured = !homeScreen && !menuOpen && !chatOpen && !altDown;
+        if (wantCaptured != cursorCaptured)
+        {
+            window.SetCursorCaptured(wantCaptured);
+            cursorCaptured = wantCaptured;
+        }
 
         PlayerInput input;
         bool fireHeld = false;
         bool firePressed = false;
-        if (!homeScreen)
+        if (!homeScreen && !menuOpen)    // the menu pauses the game
         {
-            if (window.IsKeyDown(GLFW_KEY_W)) input.move.y += 1.0f;
-            if (window.IsKeyDown(GLFW_KEY_S)) input.move.y -= 1.0f;
-            if (window.IsKeyDown(GLFW_KEY_D)) input.move.x += 1.0f;
-            if (window.IsKeyDown(GLFW_KEY_A)) input.move.x -= 1.0f;
-            input.look = window.GetMouseDelta();
-            input.jump = window.IsKeyDown(GLFW_KEY_SPACE);
-            input.sprint = window.IsKeyDown(GLFW_KEY_LEFT_SHIFT);
+            if (!chatOpen)               // typing in chat must not move the player
+            {
+                if (window.IsKeyDown(GLFW_KEY_W)) input.move.y += 1.0f;
+                if (window.IsKeyDown(GLFW_KEY_S)) input.move.y -= 1.0f;
+                if (window.IsKeyDown(GLFW_KEY_D)) input.move.x += 1.0f;
+                if (window.IsKeyDown(GLFW_KEY_A)) input.move.x -= 1.0f;
+                input.jump = window.IsKeyDown(GLFW_KEY_SPACE);
+                input.sprint = window.IsKeyDown(GLFW_KEY_LEFT_SHIFT);
+            }
+            if (cursorCaptured)
+            {
+                input.look = mouseDelta;
+            }
 
             player.Update(input, deltaTime, colliders);
             viewModel.Update(deltaTime, input.look);
 
             bool keyR = window.IsKeyDown(GLFW_KEY_R);
-            if (keyR && !keyRWasDown)
+            if (keyR && !keyRWasDown && !chatOpen)
             {
                 gun.StartReload();
             }
             keyRWasDown = keyR;
 
             bool key1 = window.IsKeyDown(GLFW_KEY_1);
-            if (key1 && !key1WasDown)
+            if (key1 && !key1WasDown && !chatOpen)
             {
                 gun.ToggleEquip();
             }
             key1WasDown = key1;
 
-            fireHeld = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
+            fireHeld = mouseDown && cursorCaptured && !fireSuppress;
             firePressed = fireHeld && !fireWasDown;
             fireWasDown = fireHeld;
         }
 
         hitFlash = std::max(0.0f, hitFlash - deltaTime);
+        chatShowTimer = std::max(0.0f, chatShowTimer - deltaTime);
 
         if (gun.Update(deltaTime, fireHeld, firePressed))
         {
@@ -372,9 +547,6 @@ static int RunApp()
         glm::vec3 bob(std::cos(bobPhase) * 0.006f * bobAmount,
                       std::sin(bobPhase * 2.0f) * 0.006f * bobAmount + std::sin(static_cast<float>(now) * 1.6f) * 0.0025f,
                       0.0f);
-
-        const int screenWidth = window.GetWidth();
-        const int screenHeight = window.GetHeight();
 
         if (authScreen && mousePressed)
         {
@@ -552,8 +724,10 @@ static int RunApp()
                     player.camera.pitch = 0.0f;
                     impacts.clear();
                     homeScreen = false;
-                    window.SetCursorCaptured(true);
-                    break;
+                    menuOpen = false;
+                    chatOpen = false;
+                    fireSuppress = true;   // the click that launched the game must not fire a shot
+                    break;                 // (the mouse is captured at the top of the next frame)
                 }
             }
             }
@@ -657,7 +831,10 @@ static int RunApp()
         hud.Begin(screenWidth, screenHeight);
         if (!homeScreen)
         {
-            hud.DrawCrosshair(gun.Recoil() * 8.0f, hitFlash > 0.0f);
+            if (cursorCaptured)
+            {
+                hud.DrawCrosshair(gun.Recoil() * 8.0f, hitFlash > 0.0f);
+            }
 
             // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
             if (gun.Raised() > 0.5f)
@@ -686,6 +863,110 @@ static int RunApp()
                     hud.Rect(barX, barY, barW, barH, glm::vec3(0.0f), 0.55f);
                     hud.Rect(barX, barY, barW * gun.ReloadProgress(), barH, glm::vec3(1.0f, 0.90f, 0.50f));
                 }
+            }
+
+            // ---- Menu panel (Resume / Leave Game), drawn under the buttons ----
+            if (menuOpen)
+            {
+                hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                         static_cast<float>(screenHeight), glm::vec3(0.0f), 0.55f);
+                hud.Rect(pausePanelX, pausePanelY, pausePanelW, pausePanelH,
+                         glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
+                hud.DrawTextCentered("MENU", screenWidth * 0.5f, pausePanelY + 26.0f * ui, 24.0f * ui,
+                                     glm::vec3(0.55f, 0.70f, 1.0f));
+
+                bool resumeHover = inside(pauseBtnX, resumeBtnY, pauseBtnW, pauseBtnH);
+                hud.Rect(pauseBtnX, resumeBtnY, pauseBtnW, pauseBtnH,
+                         resumeHover ? glm::vec3(0.30f, 0.50f, 0.95f) : glm::vec3(0.24f, 0.42f, 0.82f), 1.0f);
+                hud.DrawTextCentered("RESUME", screenWidth * 0.5f, resumeBtnY + (pauseBtnH - 16.0f * ui) * 0.5f,
+                                     16.0f * ui, glm::vec3(1.0f));
+
+                bool leaveHover = inside(pauseBtnX, leaveBtnY, pauseBtnW, pauseBtnH);
+                hud.Rect(pauseBtnX, leaveBtnY, pauseBtnW, pauseBtnH,
+                         leaveHover ? glm::vec3(0.70f, 0.26f, 0.26f) : glm::vec3(0.55f, 0.20f, 0.20f), 1.0f);
+                hud.DrawTextCentered("LEAVE GAME", screenWidth * 0.5f, leaveBtnY + (pauseBtnH - 16.0f * ui) * 0.5f,
+                                     16.0f * ui, glm::vec3(1.0f));
+            }
+
+            // ---- The two buttons, top left ----
+            const bool menuHover = !cursorCaptured && inside(menuBtnX, btnY, btnSize, btnSize);
+            const bool chatHover = !cursorCaptured && inside(chatBtnX, btnY, btnSize, btnSize);
+            const glm::vec3 btnIdle(0.07f, 0.08f, 0.10f);
+            const glm::vec3 btnHot(0.30f, 0.32f, 0.38f);
+            const glm::vec3 btnOn(0.24f, 0.42f, 0.82f);
+
+            // Menu button: a white tile with a hole in the middle
+            hud.Rect(menuBtnX, btnY, btnSize, btnSize,
+                     menuOpen ? btnOn : (menuHover ? btnHot : btnIdle), 0.85f);
+            {
+                const float tile = 20.0f * ui;
+                const float hole = 7.0f * ui;
+                const float tx = menuBtnX + (btnSize - tile) * 0.5f;
+                const float ty = btnY + (btnSize - tile) * 0.5f;
+                hud.Rect(tx, ty, tile, tile, glm::vec3(1.0f), 1.0f);
+                hud.Rect(tx + (tile - hole) * 0.5f, ty + (tile - hole) * 0.5f, hole, hole,
+                         menuOpen ? btnOn : (menuHover ? btnHot : btnIdle), 1.0f);
+            }
+
+            // Chat button: a speech bubble with three text lines
+            hud.Rect(chatBtnX, btnY, btnSize, btnSize,
+                     chatOpen ? btnOn : (chatHover ? btnHot : btnIdle), 0.85f);
+            {
+                const float bw = 24.0f * ui;
+                const float bh = 17.0f * ui;
+                const float bx = chatBtnX + (btnSize - bw) * 0.5f;
+                const float by = btnY + (btnSize - bh) * 0.5f - 2.0f * ui;
+                const glm::vec3 inner = chatOpen ? btnOn : (chatHover ? btnHot : btnIdle);
+                hud.Rect(bx, by, bw, bh, glm::vec3(1.0f), 1.0f);
+                hud.Rect(bx + 4.0f * ui, by + bh, 5.0f * ui, 5.0f * ui, glm::vec3(1.0f), 1.0f);   // bubble tail
+                hud.Rect(bx + 4.0f * ui, by + 3.5f * ui, bw - 8.0f * ui, 2.0f * ui, inner, 1.0f);
+                hud.Rect(bx + 4.0f * ui, by + 7.5f * ui, bw - 8.0f * ui, 2.0f * ui, inner, 1.0f);
+                hud.Rect(bx + 4.0f * ui, by + 11.5f * ui, (bw - 8.0f * ui) * 0.6f, 2.0f * ui, inner, 1.0f);
+            }
+
+            // ---- Chat window: full while typing, or briefly after a message arrives ----
+            if (chatOpen || chatShowTimer > 0.0f)
+            {
+                const float fade = chatOpen ? 1.0f : std::min(1.0f, chatShowTimer);
+                hud.Rect(chatX, chatY, chatW, chatBoxH, glm::vec3(0.0f), 0.45f * fade);
+
+                int total = static_cast<int>(chatLog.size());
+                int shown = std::min(total, chatVisibleLines);
+                // Newest message sits at the bottom of the box
+                float lineY = chatY + chatBoxH - 6.0f * ui - chatLineH * shown;
+                for (int i = total - shown; i < total; ++i)
+                {
+                    hud.DrawText(chatLog[i], chatX + 10.0f * ui, lineY, 13.0f * ui, glm::vec3(0.95f * fade));
+                    lineY += chatLineH;
+                }
+
+                if (chatOpen)
+                {
+                    const float inputY = chatY + chatBoxH + 4.0f * ui;
+                    hud.Rect(chatX, inputY, chatW, chatInputH, glm::vec3(0.12f, 0.14f, 0.18f), 0.9f);
+                    if (chatInput.empty())
+                    {
+                        hud.DrawText("TYPE A MESSAGE AND PRESS ENTER", chatX + 10.0f * ui,
+                                     inputY + (chatInputH - 13.0f * ui) * 0.5f, 13.0f * ui, glm::vec3(0.55f));
+                    }
+                    else
+                    {
+                        std::string shownText = chatInput.size() > chatLineChars
+                                                    ? chatInput.substr(chatInput.size() - chatLineChars)
+                                                    : chatInput;
+                        if (std::fmod(static_cast<float>(now), 1.0f) < 0.5f)
+                            shownText += "_";
+                        hud.DrawText(shownText, chatX + 10.0f * ui,
+                                     inputY + (chatInputH - 13.0f * ui) * 0.5f, 13.0f * ui, glm::vec3(1.0f));
+                    }
+                }
+            }
+
+            // Small hint at the bottom left
+            if (cursorCaptured)
+            {
+                hud.DrawText("ESC MENU   / CHAT   HOLD ALT FOR CURSOR", 12.0f * ui,
+                             screenHeight - 24.0f * ui, 11.0f * ui, glm::vec3(0.75f));
             }
         }
         else if (authScreen)
