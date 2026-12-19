@@ -51,8 +51,7 @@ jobs:
           New-Item -ItemType Directory -Force build/client/package | Out-Null
           Copy-Item build/client/klyro-client.exe build/client/package/
           Copy-Item -Recurse build/client/assets build/client/package/
-          $installer = Get-ChildItem build/client -Filter '*.exe' |
-            Where-Object { $_.Name -ne 'klyro-client.exe' } |
+          $installer = Get-ChildItem . -Filter 'Klyro-*.exe' |
             Select-Object -First 1
           if (-not $installer) {
             throw "Klyro installer was not created"
