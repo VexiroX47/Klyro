@@ -237,7 +237,7 @@ export default {
       const body = await readJson(request);
       if (!body || !body.username || !body.password) return error(400, "username and password are required");
       const row = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, status, balance, role, created_at, password_salt, password_hash " +
+        "SELECT id, username, display_name, bio, avatar_color, status, balance, role, created_at, password_salt, password_hash " +
         "FROM users WHERE username = ?",
       ).bind(body.username).first();
       if (!row || !(await verifyPassword(body.password, row.password_salt, row.password_hash))) {
@@ -260,6 +260,7 @@ export default {
         username: row.username,
         displayName: row.display_name,
         bio: row.bio,
+        avatarColor: row.avatar_color,
         status: "online",
         balance: row.balance,
         role: row.role,
@@ -319,12 +320,13 @@ export default {
       const auth = await requireAuth(request, env);
       if (!auth) return error(401, "Authentication required");
       const row = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, status, balance, role, created_at FROM users WHERE id = ?",
+        "SELECT id, username, display_name, bio, avatar_color, status, balance, role, created_at FROM users WHERE id = ?",
       ).bind(auth.id).first();
       if (!row) return error(404, "User not found");
       return success({
         id: row.id, username: row.username, displayName: row.display_name,
         bio: row.bio, status: row.status, balance: row.balance, role: row.role,
+        avatarColor: row.avatar_color,
         createdAt: row.created_at,
       });
     }
@@ -356,6 +358,10 @@ export default {
       if (auth.id !== id && auth.role !== "admin") return error(403, "Cannot modify this user");
       const body = await readJson(request);
       if (!body) return error(400, "Invalid JSON");
+      if (body.avatarColor !== undefined &&
+          !["blue", "purple", "green", "red"].includes(body.avatarColor)) {
+        return error(400, "Invalid avatar color");
+      }
       if (body.displayName !== undefined) {
         if (!validDisplayName(body.displayName)) return error(400, "Invalid display name");
         await env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?").bind(body.displayName, id).run();
@@ -364,10 +370,14 @@ export default {
         if (!validText(body.bio, 500)) return error(400, "Bio must be at most 500 characters");
         await env.DB.prepare("UPDATE users SET bio = ? WHERE id = ?").bind(body.bio, id).run();
       }
+      if (body.avatarColor !== undefined) {
+        await env.DB.prepare("UPDATE users SET avatar_color = ? WHERE id = ?")
+          .bind(body.avatarColor, id).run();
+      }
       const row = await env.DB.prepare(
-        "SELECT id, username, display_name, bio, created_at FROM users WHERE id = ?",
+        "SELECT id, username, display_name, bio, avatar_color, created_at FROM users WHERE id = ?",
       ).bind(id).first();
-      return row ? success(publicUser(row)) : error(404, "User not found");
+      return row ? success({ ...publicUser(row), avatarColor: row.avatar_color }) : error(404, "User not found");
     }
 
     if (path === "/api/v1/games" && (method === "GET" || method === "POST")) {
@@ -604,6 +614,20 @@ export default {
       ).bind(auth.id, auth.id, auth.id).all();
       return success({ friends: result.results.map((row) => ({
         id: row.id, username: row.username, displayName: row.display_name, status: row.status,
+      })) });
+    }
+
+    if (method === "GET" && path === "/api/v1/friends/requests") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      const result = await env.DB.prepare(
+        "SELECT u.id, u.username, u.display_name, f.created_at " +
+        "FROM friendships f JOIN users u ON u.id = f.requester_id " +
+        "WHERE f.addressee_id = ? AND f.status = 'pending' ORDER BY f.created_at",
+      ).bind(auth.id).all();
+      return success({ requests: result.results.map((row) => ({
+        id: row.id, username: row.username, displayName: row.display_name,
+        createdAt: row.created_at,
       })) });
     }
 

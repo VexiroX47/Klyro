@@ -3,7 +3,35 @@
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #include <httplib.h>
 
+#include <iomanip>
 #include <memory>
+#include <sstream>
+
+namespace {
+
+std::string EncodeQueryParameter(const std::string& value)
+{
+    std::ostringstream encoded;
+    encoded << std::uppercase << std::hex;
+    for (unsigned char character : value)
+    {
+        if ((character >= 'a' && character <= 'z') ||
+            (character >= 'A' && character <= 'Z') ||
+            (character >= '0' && character <= '9') ||
+            character == '-' || character == '_' || character == '.' || character == '~')
+        {
+            encoded << static_cast<char>(character);
+        }
+        else
+        {
+            encoded << '%' << std::setw(2) << std::setfill('0')
+                    << static_cast<int>(character);
+        }
+    }
+    return encoded.str();
+}
+
+}
 
 ApiClient::ApiClient(std::string host, int port)
     : m_Host(std::move(host)), m_Port(port)
@@ -88,6 +116,7 @@ void ApiClient::ParseUser(const nlohmann::json& data)
     m_CurrentUser.displayName = data.value("displayName", "");
     m_CurrentUser.bio = data.value("bio", "");
     m_CurrentUser.role = data.value("role", "");
+    m_CurrentUser.avatarColor = data.value("avatarColor", "blue");
     m_CurrentUser.balance = data.value("balance", 0LL);
 }
 
@@ -157,9 +186,41 @@ ApiResult ApiClient::FetchInventory()
     return Request("GET", "/api/v1/inventory", {}, true);
 }
 
+ApiResult ApiClient::FetchAssets()
+{
+    return Request("GET", "/api/v1/assets");
+}
+
+ApiResult ApiClient::PurchaseAsset(long long assetId)
+{
+    return Request("POST", "/api/v1/assets/" + std::to_string(assetId) + "/purchase",
+                   {}, true);
+}
+
 ApiResult ApiClient::FetchFriends()
 {
     return Request("GET", "/api/v1/friends", {}, true);
+}
+
+ApiResult ApiClient::SearchUsers(const std::string& search)
+{
+    return Request("GET", "/api/v1/users?search=" + EncodeQueryParameter(search), {}, true);
+}
+
+ApiResult ApiClient::FetchFriendRequests()
+{
+    return Request("GET", "/api/v1/friends/requests", {}, true);
+}
+
+ApiResult ApiClient::SendFriendRequest(long long userId)
+{
+    return Request("POST", "/api/v1/friends/" + std::to_string(userId), {}, true);
+}
+
+ApiResult ApiClient::AcceptFriendRequest(long long userId)
+{
+    return Request("POST", "/api/v1/friends/" + std::to_string(userId) + "/accept",
+                   {}, true);
 }
 
 ApiResult ApiClient::FetchGroups()
@@ -167,9 +228,31 @@ ApiResult ApiClient::FetchGroups()
     return Request("GET", "/api/v1/groups", {}, true);
 }
 
-ApiResult ApiClient::FetchMessages()
+ApiResult ApiClient::CreateGroup(const std::string& name, const std::string& description)
 {
-    return Request("GET", "/api/v1/messages", {}, true);
+    return Request("POST", "/api/v1/groups",
+                   {{"name", name}, {"description", description}}, true);
+}
+
+ApiResult ApiClient::JoinGroup(long long groupId)
+{
+    return Request("POST", "/api/v1/groups/" + std::to_string(groupId) + "/join",
+                   {}, true);
+}
+
+ApiResult ApiClient::FetchMessages(const std::string& channel)
+{
+    return Request("GET", "/api/v1/messages?channel=" + EncodeQueryParameter(channel),
+                   {}, true);
+}
+
+ApiResult ApiClient::SendMessage(const std::string& body, const std::string& channel,
+                                 long long recipientId)
+{
+    nlohmann::json payload = {{"body", body}, {"channel", channel}};
+    if (recipientId > 0)
+        payload["recipientId"] = recipientId;
+    return Request("POST", "/api/v1/messages", payload, true);
 }
 
 ApiResult ApiClient::FetchEconomy()
@@ -183,6 +266,17 @@ ApiResult ApiClient::UpdateProfile(const std::string& displayName, const std::st
         return {false, 0, "Not logged in", nlohmann::json::object()};
     ApiResult result = Request("PATCH", "/api/v1/users/" + std::to_string(m_CurrentUser.id),
                                {{"displayName", displayName}, {"bio", bio}}, true);
+    if (result.ok)
+        ParseUser(result.data);
+    return result;
+}
+
+ApiResult ApiClient::UpdateAvatarColor(const std::string& color)
+{
+    if (m_CurrentUser.id == 0)
+        return {false, 0, "Not logged in", nlohmann::json::object()};
+    ApiResult result = Request("PATCH", "/api/v1/users/" + std::to_string(m_CurrentUser.id),
+                               {{"avatarColor", color}}, true);
     if (result.ok)
         ParseUser(result.data);
     return result;

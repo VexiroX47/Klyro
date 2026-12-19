@@ -11,6 +11,7 @@ struct KlyroUser
     std::string displayName;
     std::string bio;
     std::string role;
+    std::string avatarColor = "blue";
     long long balance = 0;
 };
 
@@ -44,11 +45,22 @@ public:
     ApiResult FetchMe();
     ApiResult FetchGames();
     ApiResult FetchInventory();
+    ApiResult FetchAssets();
+    ApiResult PurchaseAsset(long long assetId);
     ApiResult FetchFriends();
+    ApiResult SearchUsers(const std::string& search);
+    ApiResult FetchFriendRequests();
+    ApiResult SendFriendRequest(long long userId);
+    ApiResult AcceptFriendRequest(long long userId);
     ApiResult FetchGroups();
-    ApiResult FetchMessages();
+    ApiResult CreateGroup(const std::string& name, const std::string& description);
+    ApiResult JoinGroup(long long groupId);
+    ApiResult FetchMessages(const std::string& channel = "global");
+    ApiResult SendMessage(const std::string& body, const std::string& channel = "global",
+                          long long recipientId = 0);
     ApiResult FetchEconomy();
     ApiResult UpdateProfile(const std::string& displayName, const std::string& bio);
+    ApiResult UpdateAvatarColor(const std::string& color);
     ApiResult CreateGame(const std::string& name, const std::string& description);
 
     bool IsLoggedIn() const { return !m_Token.empty(); }

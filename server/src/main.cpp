@@ -178,6 +178,7 @@ void initialize_database(const std::string& path) {
             password_salt TEXT NOT NULL,
             password_hash TEXT NOT NULL,
             bio TEXT NOT NULL DEFAULT '',
+            avatar_color TEXT NOT NULL DEFAULT 'blue',
             status TEXT NOT NULL DEFAULT 'offline',
             balance INTEGER NOT NULL DEFAULT 0,
             role TEXT NOT NULL DEFAULT 'user',
@@ -325,6 +326,17 @@ void initialize_database(const std::string& path) {
     }
     if (!has_token_hash)
         exec_sql("ALTER TABLE sessions ADD COLUMN token_hash TEXT NOT NULL DEFAULT '';");
+    bool has_avatar_color = false;
+    if (sqlite3_prepare_v2(db, "PRAGMA table_info(users)", -1, &columns, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(columns) == SQLITE_ROW) {
+            const unsigned char* name = sqlite3_column_text(columns, 1);
+            if (name && std::string(reinterpret_cast<const char*>(name)) == "avatar_color")
+                has_avatar_color = true;
+        }
+        sqlite3_finalize(columns);
+    }
+    if (!has_avatar_color)
+        exec_sql("ALTER TABLE users ADD COLUMN avatar_color TEXT NOT NULL DEFAULT 'blue';");
     exec_sql("CREATE UNIQUE INDEX IF NOT EXISTS idx_groups_name_nocase ON groups_table(name COLLATE NOCASE);");
     exec_sql("CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel, id);");
     exec_sql("CREATE INDEX IF NOT EXISTS idx_reports_created ON reports(created_at DESC);");
@@ -426,28 +438,28 @@ bool valid_username(const std::string& username) {
 
 json public_user(long long id) {
     sqlite3_stmt* stmt = prepare(
-        "SELECT id, username, display_name, bio, created_at "
+        "SELECT id, username, display_name, bio, created_at, avatar_color "
         "FROM users WHERE id=?");
     sqlite3_bind_int64(stmt, 1, id);
     if (sqlite3_step(stmt) != SQLITE_ROW) {
         sqlite3_finalize(stmt);
         return nullptr;
     }
-    json user = row_object(stmt, {"id", "username", "displayName", "bio", "createdAt"});
+    json user = row_object(stmt, {"id", "username", "displayName", "bio", "createdAt", "avatarColor"});
     sqlite3_finalize(stmt);
     return user;
 }
 
 json private_user(long long id) {
     sqlite3_stmt* stmt = prepare(
-        "SELECT id, username, display_name, bio, status, balance, role, created_at "
+        "SELECT id, username, display_name, bio, status, balance, role, created_at, avatar_color "
         "FROM users WHERE id=?");
     sqlite3_bind_int64(stmt, 1, id);
     if (sqlite3_step(stmt) != SQLITE_ROW) {
         sqlite3_finalize(stmt);
         return nullptr;
     }
-    json user = row_object(stmt, {"id", "username", "displayName", "bio", "status", "balance", "role", "createdAt"});
+    json user = row_object(stmt, {"id", "username", "displayName", "bio", "status", "balance", "role", "createdAt", "avatarColor"});
     sqlite3_finalize(stmt);
     return user;
 }
@@ -792,6 +804,17 @@ int main(int argc, char** argv) {
         json body;
         try { body = json::parse(request.body); }
         catch (...) { error(response, 400, "Invalid JSON"); return; }
+        std::string avatar_color;
+        if (body.contains("avatarColor")) {
+            if (!body["avatarColor"].is_string()) {
+                error(response, 400, "Invalid avatar color"); return;
+            }
+            avatar_color = body["avatarColor"].get<std::string>();
+            if (avatar_color != "blue" && avatar_color != "purple" &&
+                avatar_color != "green" && avatar_color != "red") {
+                error(response, 400, "Invalid avatar color"); return;
+            }
+        }
         std::lock_guard<std::mutex> lock(database_mutex);
         if (body.contains("displayName")) {
             if (!body["displayName"].is_string()) { error(response, 400, "Invalid display name"); return; }
@@ -811,6 +834,17 @@ int main(int argc, char** argv) {
             bind_text(stmt, 1, body["bio"].get<std::string>());
             sqlite3_bind_int64(stmt, 2, id);
             sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+        if (body.contains("avatarColor")) {
+            sqlite3_stmt* stmt = prepare("UPDATE users SET avatar_color=? WHERE id=?");
+            bind_text(stmt, 1, avatar_color);
+            sqlite3_bind_int64(stmt, 2, id);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                sqlite3_finalize(stmt);
+                error(response, 500, "Could not update avatar");
+                return;
+            }
             sqlite3_finalize(stmt);
         }
         success(response, public_user(id));
@@ -1199,6 +1233,23 @@ int main(int argc, char** argv) {
             friends.push_back(row_object(stmt, {"id", "username", "displayName", "status"}));
         sqlite3_finalize(stmt);
         success(response, {{"friends", friends}});
+    });
+
+    server->Get("/api/v1/friends/requests", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_auth(request, response, auth))
+            return;
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* stmt = prepare(
+            "SELECT u.id, u.username, u.display_name, f.created_at "
+            "FROM friendships f JOIN users u ON u.id=f.requester_id "
+            "WHERE f.addressee_id=? AND f.status='pending' ORDER BY f.created_at");
+        sqlite3_bind_int64(stmt, 1, auth.id);
+        json requests = json::array();
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+            requests.push_back(row_object(stmt, {"id", "username", "displayName", "createdAt"}));
+        sqlite3_finalize(stmt);
+        success(response, {{"requests", requests}});
     });
 
     server->Post("/api/v1/groups", [](const httplib::Request& request, httplib::Response& response) {

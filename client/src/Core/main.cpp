@@ -239,6 +239,22 @@ static int RunApp()
     bool escapeWasDown = false;
     bool mouseWasDown = false;
     int activePage = 0;
+    nlohmann::json pageMessages = nlohmann::json::array();
+    nlohmann::json pageFriends = nlohmann::json::array();
+    nlohmann::json pageFriendRequests = nlohmann::json::array();
+    nlohmann::json pageUsers = nlohmann::json::array();
+    nlohmann::json pageInventory = nlohmann::json::array();
+    nlohmann::json pageAssets = nlohmann::json::array();
+    nlohmann::json pageGroups = nlohmann::json::array();
+    std::string messageInput;
+    std::string friendSearch;
+    std::string groupNameInput;
+    std::string groupDescriptionInput;
+    int pageTextField = -1;
+    long long selectedMessageFriend = 0;
+    bool marketplaceSelected = false;
+    std::string pageStatus;
+    bool pageStatusIsError = false;
     float hitFlash = 0.0f;     // > 0 while the crosshair is red after a hit
     float bobPhase = 0.0f;
 
@@ -255,6 +271,59 @@ static int RunApp()
     const size_t chatMaxInput = 80;
     const size_t chatLineChars = 40;    // characters per chat line before wrapping
     const int chatVisibleLines = 8;
+
+    auto readPageList = [&](const ApiResult& result, nlohmann::json& target,
+                            const char* key)
+    {
+        if (!result.ok)
+        {
+            pageStatus = result.message;
+            pageStatusIsError = true;
+            return false;
+        }
+        if (!result.data.is_object() || !result.data.contains(key) ||
+            !result.data[key].is_array())
+        {
+            pageStatus = "The server returned an invalid response";
+            pageStatusIsError = true;
+            return false;
+        }
+        target = result.data[key];
+        return true;
+    };
+
+    auto refreshPage = [&]()
+    {
+        pageStatus.clear();
+        pageStatusIsError = false;
+        if (activePage == 2)
+        {
+            readPageList(api.FetchFriends(), pageFriends, "friends");
+            readPageList(api.FetchMessages(selectedMessageFriend == 0 ? "global" : "direct"),
+                         pageMessages, "messages");
+        }
+        else if (activePage == 3)
+        {
+            readPageList(api.FetchFriends(), pageFriends, "friends");
+            readPageList(api.FetchFriendRequests(), pageFriendRequests, "requests");
+        }
+        else if (activePage == 4)
+        {
+            ApiResult result = api.FetchMe();
+            pageStatus = result.ok ? "" : result.message;
+            pageStatusIsError = !result.ok;
+        }
+        else if (activePage == 5)
+        {
+            readPageList(api.FetchInventory(), pageInventory, "assets");
+            if (marketplaceSelected)
+                readPageList(api.FetchAssets(), pageAssets, "assets");
+        }
+        else if (activePage == 6)
+        {
+            readPageList(api.FetchGroups(), pageGroups, "groups");
+        }
+    };
 
     // Sky / lighting settings
     const glm::vec3 ambientSky(0.45f, 0.45f, 0.70f);     // colour of the light coming from above
@@ -437,6 +506,23 @@ static int RunApp()
                 }
                 if (chatInput.size() > chatMaxInput) chatInput.resize(chatMaxInput);
             }
+            else if (homeScreen && pageTextField >= 0)
+            {
+                std::string* field = pageTextField == 0 ? &messageInput :
+                                     pageTextField == 1 ? &friendSearch :
+                                     pageTextField == 2 ? &groupNameInput :
+                                                          &groupDescriptionInput;
+                for (char ch : typedText)
+                {
+                    if (ch != '\n' && ch != '\r')
+                        field->push_back(ch);
+                }
+                const size_t maxLength = pageTextField == 0 ? 4000 :
+                                         pageTextField == 1 ? 32 :
+                                         pageTextField == 2 ? 100 : 2000;
+                if (field->size() > maxLength)
+                    field->resize(maxLength);
+            }
         }
 
         bool backspaceDown = window.IsKeyDown(GLFW_KEY_BACKSPACE);
@@ -453,6 +539,15 @@ static int RunApp()
             else if (chatOpen && !chatInput.empty())
             {
                 chatInput.pop_back();
+            }
+            else if (homeScreen && pageTextField >= 0)
+            {
+                std::string* field = pageTextField == 0 ? &messageInput :
+                                     pageTextField == 1 ? &friendSearch :
+                                     pageTextField == 2 ? &groupNameInput :
+                                                          &groupDescriptionInput;
+                if (!field->empty())
+                    field->pop_back();
             }
         }
         backspaceWasDown = backspaceDown;
@@ -655,14 +750,22 @@ static int RunApp()
             if (mousePosition.y >= 16.0f && mousePosition.y <= 48.0f)
             {
                 if (mousePosition.x >= 220.0f && mousePosition.x <= 300.0f)
+                {
                     activePage = 0;
+                    pageTextField = -1;
+                }
                 else if (mousePosition.x >= 340.0f && mousePosition.x <= 470.0f)
                 {
-                    activePage = 8;
-                    api.FetchEconomy();
+                    activePage = 5;
+                    marketplaceSelected = true;
+                    pageTextField = -1;
+                    refreshPage();
                 }
                 else if (mousePosition.x >= 500.0f && mousePosition.x <= 575.0f)
+                {
                     activePage = 9;
+                    pageTextField = -1;
+                }
             }
 
             const char* sidebarLabels[] = {
@@ -676,11 +779,276 @@ static int RunApp()
                     mousePosition.y <= rowY + 30.0f)
                 {
                     activePage = i == 0 ? 0 : i;
+                    pageTextField = -1;
+                    if (i == 5) marketplaceSelected = false;
                     if (i == 1) api.FetchMe();
-                    else if (i == 2) api.FetchMessages();
-                    else if (i == 3) api.FetchFriends();
-                    else if (i == 5) api.FetchInventory();
-                    else if (i == 6) api.FetchGroups();
+                    else refreshPage();
+                }
+            }
+
+            const float refreshX = cardStartX + contentWidth - 112.0f;
+            if (activePage >= 2 && activePage <= 6 &&
+                mousePosition.x >= refreshX && mousePosition.x <= refreshX + 96.0f &&
+                mousePosition.y >= 84.0f && mousePosition.y <= 118.0f)
+            {
+                refreshPage();
+            }
+
+            if (activePage == 2)
+            {
+                const float paneX = cardStartX + 16.0f;
+                const float paneWidth = 210.0f;
+                const float inputY = screenHeight - 128.0f;
+                if (mousePosition.x >= paneX && mousePosition.x <= paneX + paneWidth &&
+                    mousePosition.y >= 154.0f && mousePosition.y <= 188.0f)
+                {
+                    selectedMessageFriend = 0;
+                    refreshPage();
+                }
+                for (size_t i = 0; i < pageFriends.size() && i < 8; ++i)
+                {
+                    const float rowY = 198.0f + static_cast<float>(i) * 38.0f;
+                    if (mousePosition.x >= paneX && mousePosition.x <= paneX + paneWidth &&
+                        mousePosition.y >= rowY && mousePosition.y <= rowY + 32.0f)
+                    {
+                        selectedMessageFriend = pageFriends[i].value("id", 0LL);
+                        refreshPage();
+                        break;
+                    }
+                }
+                if (mousePosition.x >= cardStartX + 250.0f &&
+                    mousePosition.x <= cardStartX + contentWidth - 112.0f &&
+                    mousePosition.y >= inputY && mousePosition.y <= inputY + 42.0f)
+                    pageTextField = 0;
+                else if (mousePosition.x >= cardStartX + contentWidth - 100.0f &&
+                         mousePosition.x <= cardStartX + contentWidth - 16.0f &&
+                         mousePosition.y >= inputY && mousePosition.y <= inputY + 42.0f &&
+                         !messageInput.empty())
+                {
+                    ApiResult result = api.SendMessage(
+                        messageInput,
+                        selectedMessageFriend == 0 ? "global" : "direct",
+                        selectedMessageFriend);
+                    if (result.ok)
+                    {
+                        messageInput.clear();
+                        pageTextField = -1;
+                        if (readPageList(api.FetchMessages(
+                                             selectedMessageFriend == 0 ? "global" : "direct"),
+                                         pageMessages, "messages"))
+                        {
+                            pageStatus = "Message sent";
+                            pageStatusIsError = false;
+                        }
+                        else
+                        {
+                            pageStatus = "Message sent; " + pageStatus;
+                        }
+                    }
+                    else
+                    {
+                        pageStatus = result.message;
+                        pageStatusIsError = true;
+                    }
+                    pageTextField = -1;
+                }
+            }
+            else if (activePage == 3)
+            {
+                const float searchX = cardStartX + 20.0f;
+                const float searchY = 154.0f;
+                if (mousePosition.x >= searchX && mousePosition.x <= searchX + 268.0f &&
+                    mousePosition.y >= searchY && mousePosition.y <= searchY + 36.0f)
+                    pageTextField = 1;
+                else if (mousePosition.x >= searchX + 278.0f &&
+                         mousePosition.x <= searchX + 374.0f &&
+                         mousePosition.y >= searchY && mousePosition.y <= searchY + 36.0f)
+                {
+                    pageStatus.clear();
+                    pageStatusIsError = false;
+                    readPageList(api.SearchUsers(friendSearch), pageUsers, "users");
+                    pageTextField = -1;
+                }
+                const float leftActionX = cardStartX + 320.0f;
+                for (size_t i = 0; i < pageUsers.size() && i < 4; ++i)
+                {
+                    const float rowY = 226.0f + static_cast<float>(i) * 38.0f;
+                    if (mousePosition.x >= leftActionX && mousePosition.x <= leftActionX + 78.0f &&
+                        mousePosition.y >= rowY && mousePosition.y <= rowY + 30.0f)
+                    {
+                        if (pageUsers[i].value("id", 0LL) == api.CurrentUser().id)
+                            continue;
+                        ApiResult result = api.SendFriendRequest(pageUsers[i].value("id", 0LL));
+                        if (result.ok)
+                        {
+                            refreshPage();
+                            pageTextField = -1;
+                            if (!pageStatusIsError)
+                            {
+                                pageStatus = result.data.value("status", "Friend request sent");
+                                pageStatusIsError = false;
+                            }
+                        }
+                        else
+                        {
+                            pageStatus = result.message;
+                            pageStatusIsError = true;
+                        }
+                        break;
+                    }
+                }
+                const float requestActionX = cardStartX + contentWidth * 0.91f - 76.0f;
+                for (size_t i = 0; i < pageFriendRequests.size() && i < 4; ++i)
+                {
+                    const float rowY = 408.0f + static_cast<float>(i) * 38.0f;
+                    if (mousePosition.x >= requestActionX && mousePosition.x <= requestActionX + 76.0f &&
+                        mousePosition.y >= rowY && mousePosition.y <= rowY + 30.0f)
+                    {
+                        ApiResult result = api.AcceptFriendRequest(
+                            pageFriendRequests[i].value("id", 0LL));
+                        if (result.ok)
+                        {
+                            refreshPage();
+                            pageTextField = -1;
+                            if (!pageStatusIsError)
+                            {
+                                pageStatus = "Friend request accepted";
+                                pageStatusIsError = false;
+                            }
+                        }
+                        else
+                        {
+                            pageStatus = result.message;
+                            pageStatusIsError = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            else if (activePage == 4)
+            {
+                const glm::vec2 swatchOrigin(cardStartX + contentWidth * 0.56f, 238.0f);
+                static const char* colors[] = {"blue", "purple", "green", "red"};
+                for (int i = 0; i < 4; ++i)
+                {
+                    const float x = swatchOrigin.x + i * 58.0f;
+                    if (mousePosition.x >= x && mousePosition.x <= x + 42.0f &&
+                        mousePosition.y >= swatchOrigin.y && mousePosition.y <= swatchOrigin.y + 42.0f)
+                    {
+                        ApiResult result = api.UpdateAvatarColor(colors[i]);
+                        pageStatus = result.ok ? "Avatar appearance saved" : result.message;
+                        pageStatusIsError = !result.ok;
+                        break;
+                    }
+                }
+            }
+            else if (activePage == 5)
+            {
+                if (mousePosition.x >= cardStartX + 20.0f &&
+                    mousePosition.x <= cardStartX + 142.0f &&
+                    mousePosition.y >= 150.0f && mousePosition.y <= 186.0f)
+                {
+                    marketplaceSelected = false;
+                    pageTextField = -1;
+                    refreshPage();
+                }
+                else if (mousePosition.x >= cardStartX + 154.0f &&
+                         mousePosition.x <= cardStartX + 286.0f &&
+                         mousePosition.y >= 150.0f && mousePosition.y <= 186.0f)
+                {
+                    marketplaceSelected = true;
+                    pageTextField = -1;
+                    refreshPage();
+                }
+                if (marketplaceSelected)
+                {
+                    const float buyX = cardStartX + contentWidth - 104.0f;
+                    for (size_t i = 0; i < pageAssets.size() && i < 7; ++i)
+                    {
+                        const float rowY = 206.0f + static_cast<float>(i) * 52.0f;
+                        if (mousePosition.x >= buyX && mousePosition.x <= buyX + 84.0f &&
+                            mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f)
+                        {
+                            bool owned = false;
+                            for (const auto& item : pageInventory)
+                                owned = owned || item.value("id", 0LL) ==
+                                                 pageAssets[i].value("id", 0LL);
+                            if (owned)
+                            {
+                                pageStatus = "You already own this item";
+                                pageStatusIsError = false;
+                                break;
+                            }
+                            ApiResult result = api.PurchaseAsset(pageAssets[i].value("id", 0LL));
+                            if (result.ok)
+                            {
+                                refreshPage();
+                                if (!pageStatusIsError)
+                                {
+                                    pageStatus = "Item purchased";
+                                    pageStatusIsError = false;
+                                }
+                            }
+                            else
+                            {
+                                pageStatus = result.message;
+                                pageStatusIsError = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            else if (activePage == 6)
+            {
+                const float formX = cardStartX + contentWidth * 0.57f;
+                if (mousePosition.x >= formX && mousePosition.x <= formX + contentWidth * 0.38f &&
+                    mousePosition.y >= 178.0f && mousePosition.y <= 216.0f)
+                    pageTextField = 2;
+                else if (mousePosition.x >= formX && mousePosition.x <= formX + contentWidth * 0.38f &&
+                         mousePosition.y >= 233.0f && mousePosition.y <= 271.0f)
+                    pageTextField = 3;
+                else if (mousePosition.x >= formX && mousePosition.x <= formX + 120.0f &&
+                         mousePosition.y >= 290.0f && mousePosition.y <= 330.0f)
+                {
+                    ApiResult result = api.CreateGroup(groupNameInput, groupDescriptionInput);
+                    if (result.ok)
+                    {
+                        groupNameInput.clear();
+                        groupDescriptionInput.clear();
+                        refreshPage();
+                        if (!pageStatusIsError)
+                        {
+                            pageStatus = "Group created";
+                            pageStatusIsError = false;
+                        }
+                    }
+                    else
+                    {
+                        pageStatus = result.message;
+                        pageStatusIsError = true;
+                    }
+                    pageTextField = -1;
+                }
+                const float joinX = cardStartX + contentWidth * 0.42f;
+                for (size_t i = 0; i < pageGroups.size() && i < 7; ++i)
+                {
+                    const float rowY = 194.0f + static_cast<float>(i) * 52.0f;
+                    if (mousePosition.x >= joinX && mousePosition.x <= joinX + 82.0f &&
+                        mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f)
+                    {
+                        ApiResult result = api.JoinGroup(pageGroups[i].value("id", 0LL));
+                        refreshPage();
+                        pageTextField = -1;
+                        if (result.ok && !pageStatusIsError)
+                            pageStatus = result.message;
+                        else if (!result.ok)
+                        {
+                            pageStatus = result.message;
+                            pageStatusIsError = true;
+                        }
+                        break;
+                    }
                 }
             }
 
@@ -1059,7 +1427,7 @@ static int RunApp()
                          glm::vec3(0.95f));
             if (activePage == 0)
                 hud.Rect(220.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
-            else if (activePage == 8)
+            else if ((activePage == 5 && marketplaceSelected) || activePage == 8)
                 hud.Rect(340.0f, 54.0f, 130.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
             else if (activePage == 9)
                 hud.Rect(500.0f, 54.0f, 70.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
@@ -1133,9 +1501,15 @@ static int RunApp()
                 else if (activePage == 6) pageTitle = "GROUPS";
                 else if (activePage == 8) pageTitle = "MARKETPLACE";
                 else if (activePage == 9) pageTitle = "CREATE";
+                if (activePage == 5 && marketplaceSelected)
+                    pageTitle = "MARKETPLACE";
 
                 hud.DrawText(pageTitle, cardStartX, 92.0f, 18.0f, glm::vec3(0.90f));
-                hud.Rect(cardStartX, 132.0f, contentWidth, 230.0f,
+                const bool featurePage = activePage >= 2 && activePage <= 6;
+                const float pageCardHeight = featurePage
+                    ? std::max(230.0f, static_cast<float>(screenHeight) - 206.0f)
+                    : 230.0f;
+                hud.Rect(cardStartX, 132.0f, contentWidth, pageCardHeight,
                          glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
                 if (activePage == 1)
                 {
@@ -1152,6 +1526,300 @@ static int RunApp()
                              glm::vec3(0.55f, 0.20f, 0.20f), 1.0f);
                     hud.DrawTextCentered("LOG OUT", cardStartX + 120.0f,
                                          screenHeight - 79.0f, 16.0f, glm::vec3(1.0f));
+                }
+                else if (featurePage)
+                {
+                    const glm::vec3 accent(0.42f, 0.61f, 1.0f);
+                    const glm::vec3 buttonColor(0.20f, 0.28f, 0.42f);
+                    auto drawButton = [&](const std::string& label, float x, float y,
+                                          float width, float height, bool selected)
+                    {
+                        hud.Rect(x, y, width, height,
+                                 selected ? accent * 0.55f : buttonColor, 1.0f);
+                        hud.DrawTextCentered(label, x + width * 0.5f, y + height * 0.3f,
+                                             13.0f, glm::vec3(1.0f));
+                    };
+                    auto drawInput = [&](const std::string& value, const std::string& hint,
+                                         float x, float y, float width, float height,
+                                         bool focused)
+                    {
+                        hud.Rect(x, y, width, height,
+                                 focused ? glm::vec3(0.20f, 0.25f, 0.34f) :
+                                           glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                        hud.DrawText(value.empty() ? hint : value, x + 10.0f,
+                                     y + (height - 14.0f) * 0.5f, 14.0f,
+                                     value.empty() ? glm::vec3(0.48f) : glm::vec3(1.0f));
+                    };
+                    if (!pageStatus.empty())
+                        hud.DrawText(pageStatus, cardStartX, 116.0f, 12.0f,
+                                     pageStatusIsError ? glm::vec3(1.0f, 0.48f, 0.42f) :
+                                                         glm::vec3(0.50f, 0.85f, 0.60f));
+                    drawButton("REFRESH", cardStartX + contentWidth - 112.0f, 86.0f,
+                               96.0f, 32.0f, false);
+
+                    if (activePage == 2)
+                    {
+                        const float paneX = cardStartX + 16.0f;
+                        const float paneWidth = 210.0f;
+                        const float rightX = cardStartX + 250.0f;
+                        const float inputY = screenHeight - 128.0f;
+                        hud.DrawText("CONVERSATIONS", paneX, 138.0f, 13.0f, accent);
+                        drawButton("GLOBAL CHAT", paneX, 154.0f, paneWidth, 34.0f,
+                                   selectedMessageFriend == 0);
+                        for (size_t i = 0; i < pageFriends.size() && i < 8; ++i)
+                        {
+                            const float rowY = 198.0f + static_cast<float>(i) * 38.0f;
+                            std::string name = pageFriends[i].value("displayName", "");
+                            if (name.empty())
+                                name = pageFriends[i].value("username", "Friend");
+                            if (name.size() > 19) name.resize(19);
+                            drawButton(name, paneX, rowY, paneWidth, 32.0f,
+                                       selectedMessageFriend == pageFriends[i].value("id", 0LL));
+                        }
+                        hud.Rect(cardStartX + 236.0f, 148.0f, 1.0f,
+                                 pageCardHeight - 32.0f, glm::vec3(0.25f));
+
+                        if (selectedMessageFriend == 0)
+                            hud.DrawText("GLOBAL CHAT", rightX, 153.0f, 15.0f, glm::vec3(1.0f));
+                        else
+                        {
+                            std::string friendName = "DIRECT MESSAGE";
+                            for (const auto& friendInfo : pageFriends)
+                            {
+                                if (friendInfo.value("id", 0LL) == selectedMessageFriend)
+                                {
+                                    friendName = friendInfo.value("displayName",
+                                        friendInfo.value("username", friendName));
+                                    break;
+                                }
+                            }
+                            if (friendName.size() > 40) friendName.resize(40);
+                            hud.DrawText(friendName, rightX, 153.0f, 15.0f, glm::vec3(1.0f));
+                        }
+
+                        std::vector<size_t> visibleMessages;
+                        for (size_t i = 0; i < pageMessages.size(); ++i)
+                        {
+                            const auto& item = pageMessages[i];
+                            if (selectedMessageFriend == 0 ||
+                                (item.value("channel", "") == "direct" &&
+                                 ((item.value("senderId", 0LL) == api.CurrentUser().id &&
+                                   item.value("recipientId", 0LL) == selectedMessageFriend) ||
+                                  (item.value("senderId", 0LL) == selectedMessageFriend &&
+                                   item.value("recipientId", 0LL) == api.CurrentUser().id))))
+                                visibleMessages.push_back(i);
+                        }
+                        const size_t firstMessage = visibleMessages.size() > 6
+                            ? visibleMessages.size() - 6 : 0;
+                        if (visibleMessages.empty())
+                            hud.DrawText(selectedMessageFriend == 0
+                                             ? "No messages yet. Start the conversation."
+                                             : "No messages with this friend yet.",
+                                         rightX, 190.0f, 14.0f, glm::vec3(0.65f));
+                        for (size_t i = firstMessage; i < visibleMessages.size(); ++i)
+                        {
+                            const auto& item = pageMessages[visibleMessages[i]];
+                            const float rowY = 184.0f +
+                                static_cast<float>(i - firstMessage) * 56.0f;
+                            const bool ownMessage =
+                                item.value("senderId", 0LL) == api.CurrentUser().id;
+                            std::string sender = ownMessage ? "YOU" :
+                                item.value("senderName", "USER");
+                            if (sender.size() > 28) sender.resize(28);
+                            hud.DrawText(sender, rightX, rowY, 12.0f,
+                                         ownMessage ? accent : glm::vec3(0.68f));
+                            std::string body = item.value("body", "");
+                            if (body.size() > 70)
+                                body = body.substr(0, 67) + "...";
+                            hud.DrawText(body, rightX, rowY + 18.0f, 13.0f, glm::vec3(1.0f));
+                        }
+                        const float inputWidth = contentWidth - 364.0f;
+                        drawInput(messageInput, "Write a message...", rightX, inputY,
+                                  inputWidth, 42.0f, pageTextField == 0);
+                        drawButton("SEND", cardStartX + contentWidth - 100.0f,
+                                   inputY, 84.0f, 42.0f, false);
+                    }
+                    else if (activePage == 3)
+                    {
+                        const float leftX = cardStartX + 20.0f;
+                        const float rightX = cardStartX + contentWidth * 0.52f;
+                        drawInput(friendSearch, "Search usernames...", leftX, 154.0f,
+                                  268.0f, 36.0f, pageTextField == 1);
+                        drawButton("SEARCH", leftX + 278.0f, 154.0f, 96.0f, 36.0f, false);
+                        hud.DrawText("SEARCH RESULTS", leftX, 202.0f, 13.0f, accent);
+                        for (size_t i = 0; i < pageUsers.size() && i < 4; ++i)
+                        {
+                            const float rowY = 226.0f + static_cast<float>(i) * 38.0f;
+                            std::string name = pageUsers[i].value("displayName",
+                                pageUsers[i].value("username", "User"));
+                            if (name.size() > 24) name.resize(24);
+                            hud.DrawText(name, leftX, rowY + 7.0f, 14.0f, glm::vec3(1.0f));
+                            const bool isSelf =
+                                pageUsers[i].value("id", 0LL) == api.CurrentUser().id;
+                            drawButton(isSelf ? "YOU" : "ADD", leftX + 300.0f, rowY,
+                                       74.0f, 30.0f, isSelf);
+                        }
+                        hud.Rect(cardStartX + contentWidth * 0.49f, 150.0f, 1.0f,
+                                 pageCardHeight - 36.0f, glm::vec3(0.25f));
+                        hud.DrawText("YOUR FRIENDS", rightX, 158.0f, 13.0f, accent);
+                        for (size_t i = 0; i < pageFriends.size() && i < 4; ++i)
+                        {
+                            const float rowY = 184.0f + static_cast<float>(i) * 36.0f;
+                            std::string name = pageFriends[i].value("displayName",
+                                pageFriends[i].value("username", "Friend"));
+                            if (name.size() > 36) name.resize(36);
+                            hud.DrawText(name, rightX, rowY, 14.0f, glm::vec3(1.0f));
+                        }
+                        if (pageFriends.empty())
+                            hud.DrawText("Your friends will appear here.",
+                                         rightX, 184.0f, 13.0f, glm::vec3(0.62f));
+                        hud.DrawText("INCOMING REQUESTS", rightX, 350.0f, 13.0f, accent);
+                        for (size_t i = 0; i < pageFriendRequests.size() && i < 4; ++i)
+                        {
+                            const float rowY = 378.0f + static_cast<float>(i) * 38.0f;
+                            std::string name = pageFriendRequests[i].value("displayName",
+                                pageFriendRequests[i].value("username", "User"));
+                            if (name.size() > 23) name.resize(23);
+                            hud.DrawText(name, rightX, rowY + 7.0f, 14.0f, glm::vec3(1.0f));
+                            drawButton("ACCEPT",
+                                       cardStartX + contentWidth * 0.91f - 76.0f,
+                                       rowY, 76.0f, 30.0f, false);
+                        }
+                        if (pageFriendRequests.empty())
+                            hud.DrawText("No incoming requests.",
+                                         rightX, 378.0f, 13.0f, glm::vec3(0.62f));
+                    }
+                    else if (activePage == 4)
+                    {
+                        const float avatarX = cardStartX + 64.0f;
+                        const float avatarY = 190.0f;
+                        const std::string colorName = api.CurrentUser().avatarColor;
+                        glm::vec3 shirtColor(0.28f, 0.48f, 0.90f);
+                        if (colorName == "purple") shirtColor = glm::vec3(0.60f, 0.34f, 0.83f);
+                        else if (colorName == "green") shirtColor = glm::vec3(0.26f, 0.68f, 0.42f);
+                        else if (colorName == "red") shirtColor = glm::vec3(0.84f, 0.30f, 0.30f);
+                        hud.DrawText("AVATAR PREVIEW", avatarX, 158.0f, 14.0f, accent);
+                        hud.Rect(avatarX + 78.0f, avatarY, 58.0f, 58.0f,
+                                 glm::vec3(0.88f, 0.70f, 0.55f));
+                        hud.Rect(avatarX + 58.0f, avatarY + 62.0f, 98.0f, 102.0f,
+                                 shirtColor);
+                        hud.Rect(avatarX + 63.0f, avatarY + 164.0f, 38.0f, 66.0f,
+                                 glm::vec3(0.20f, 0.25f, 0.36f));
+                        hud.Rect(avatarX + 113.0f, avatarY + 164.0f, 38.0f, 66.0f,
+                                 glm::vec3(0.20f, 0.25f, 0.36f));
+
+                        const float paletteX = cardStartX + contentWidth * 0.56f;
+                        hud.DrawText("CHOOSE YOUR COLOR", paletteX, 198.0f, 16.0f,
+                                     glm::vec3(1.0f));
+                        const char* colorLabels[] = {"BLUE", "PURPLE", "GREEN", "RED"};
+                        const glm::vec3 colors[] = {
+                            glm::vec3(0.28f, 0.48f, 0.90f),
+                            glm::vec3(0.60f, 0.34f, 0.83f),
+                            glm::vec3(0.26f, 0.68f, 0.42f),
+                            glm::vec3(0.84f, 0.30f, 0.30f),
+                        };
+                        for (int i = 0; i < 4; ++i)
+                        {
+                            const float x = paletteX + i * 58.0f;
+                            const bool selected = colorName == std::string(
+                                i == 0 ? "blue" : i == 1 ? "purple" : i == 2 ? "green" : "red");
+                            if (selected)
+                                hud.Rect(x - 3.0f, 235.0f, 48.0f, 48.0f, glm::vec3(1.0f));
+                            hud.Rect(x, 238.0f, 42.0f, 42.0f, colors[i]);
+                            hud.DrawText(colorLabels[i], x - 2.0f, 292.0f, 11.0f,
+                                         selected ? glm::vec3(1.0f) : glm::vec3(0.65f));
+                        }
+                        hud.DrawText("Your choice is saved to your account.",
+                                     paletteX, 342.0f, 14.0f, glm::vec3(0.68f));
+                    }
+                    else if (activePage == 5)
+                    {
+                        drawButton("MY ITEMS", cardStartX + 20.0f, 150.0f, 122.0f, 36.0f,
+                                   !marketplaceSelected);
+                        drawButton("MARKETPLACE", cardStartX + 154.0f, 150.0f, 132.0f,
+                                   36.0f, marketplaceSelected);
+                        if (marketplaceSelected)
+                        {
+                            hud.DrawText("ITEM", cardStartX + 24.0f, 195.0f, 12.0f, accent);
+                            hud.DrawText("PRICE", cardStartX + contentWidth - 220.0f,
+                                         195.0f, 12.0f, accent);
+                            for (size_t i = 0; i < pageAssets.size() && i < 7; ++i)
+                            {
+                                const auto& asset = pageAssets[i];
+                                const float rowY = 206.0f + static_cast<float>(i) * 52.0f;
+                                std::string name = asset.value("name", "Item");
+                                if (name.size() > 38) name.resize(38);
+                                hud.DrawText(name, cardStartX + 24.0f, rowY + 8.0f,
+                                             14.0f, glm::vec3(1.0f));
+                                hud.DrawText(std::to_string(asset.value("price", 0LL)),
+                                             cardStartX + contentWidth - 220.0f, rowY + 8.0f,
+                                             14.0f, glm::vec3(0.82f));
+                                bool owned = false;
+                                for (const auto& item : pageInventory)
+                                    owned = owned || item.value("id", 0LL) == asset.value("id", 0LL);
+                                drawButton(owned ? "OWNED" : "BUY",
+                                           cardStartX + contentWidth - 104.0f,
+                                           rowY, 84.0f, 36.0f, owned);
+                            }
+                            if (pageAssets.empty())
+                                hud.DrawText("No items are available right now.",
+                                             cardStartX + 24.0f, 220.0f, 14.0f,
+                                             glm::vec3(0.65f));
+                        }
+                        else
+                        {
+                            for (size_t i = 0; i < pageInventory.size() && i < 8; ++i)
+                            {
+                                const auto& item = pageInventory[i];
+                                const float rowY = 198.0f + static_cast<float>(i) * 48.0f;
+                                std::string name = item.value("name", "Item");
+                                if (name.size() > 56) name.resize(56);
+                                hud.DrawText(name, cardStartX + 24.0f, rowY + 9.0f,
+                                             15.0f, glm::vec3(1.0f));
+                                hud.DrawText(item.value("assetType", "ITEM"),
+                                             cardStartX + contentWidth - 180.0f,
+                                             rowY + 10.0f, 12.0f, glm::vec3(0.65f));
+                            }
+                            if (pageInventory.empty())
+                                hud.DrawText("Your inventory is empty. Visit the marketplace to find items.",
+                                             cardStartX + 24.0f, 214.0f, 14.0f,
+                                             glm::vec3(0.65f));
+                        }
+                    }
+                    else if (activePage == 6)
+                    {
+                        const float formX = cardStartX + contentWidth * 0.57f;
+                        hud.DrawText("DISCOVER GROUPS", cardStartX + 20.0f, 158.0f,
+                                     14.0f, accent);
+                        for (size_t i = 0; i < pageGroups.size() && i < 7; ++i)
+                        {
+                            const auto& group = pageGroups[i];
+                            const float rowY = 194.0f + static_cast<float>(i) * 52.0f;
+                            std::string name = group.value("name", "Group");
+                            if (name.size() > 28) name.resize(28);
+                            hud.DrawText(name, cardStartX + 20.0f, rowY + 3.0f,
+                                         14.0f, glm::vec3(1.0f));
+                            hud.DrawText(std::to_string(group.value("memberCount", 0LL)) +
+                                         " MEMBERS",
+                                         cardStartX + 20.0f, rowY + 22.0f,
+                                         11.0f, glm::vec3(0.65f));
+                            drawButton("JOIN",
+                                       cardStartX + contentWidth * 0.42f,
+                                       rowY, 82.0f, 36.0f, false);
+                        }
+                        if (pageGroups.empty())
+                            hud.DrawText("No groups yet. Create one to get started.",
+                                         cardStartX + 20.0f, 198.0f, 13.0f,
+                                         glm::vec3(0.62f));
+                        hud.Rect(cardStartX + contentWidth * 0.52f, 150.0f, 1.0f,
+                                 pageCardHeight - 36.0f, glm::vec3(0.25f));
+                        hud.DrawText("CREATE A GROUP", formX, 158.0f, 14.0f, accent);
+                        drawInput(groupNameInput, "Group name", formX, 178.0f,
+                                  contentWidth * 0.38f, 38.0f, pageTextField == 2);
+                        drawInput(groupDescriptionInput, "Description", formX, 233.0f,
+                                  contentWidth * 0.38f, 38.0f, pageTextField == 3);
+                        drawButton("CREATE", formX, 290.0f, 120.0f, 40.0f, false);
+                    }
                 }
                 else
                 {

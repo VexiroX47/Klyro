@@ -15,6 +15,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - SQLite persistence
 - OpenGL 3D desktop client with first-person controls
 - Roblox-style Klyro homepage with navigation, sidebar, recommended game cards, and click-to-launch games
+- Interactive desktop pages for messaging, friends, avatar colors, inventory and groups
 - Localhost account system with login, signup, logout, profile, inventory, friends, groups, messages, economy, and game discovery API support
 - Calibri-compatible Carlito UI font bundled with the desktop client
 - Windows builds launch directly into the GUI without a command prompt window
@@ -46,7 +47,7 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 Install CMake, Visual C++, and vcpkg. With vcpkg as an environment-wide toolchain:
 
 ```powershell
-vcpkg install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static cpp-httplib:x64-windows-static nlohmann-json:x64-windows-static openssl:x64-windows-static
+vcpkg install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static 'cpp-httplib[openssl,brotli]:x64-windows-static' nlohmann-json:x64-windows-static openssl:x64-windows-static
 cmake -S client -B build/client `
   -G "NMake Makefiles" `
   -DCMAKE_BUILD_TYPE=Release `
@@ -74,7 +75,7 @@ The client loads assets from `client/assets`. Create that directory and add the 
 | Users | `GET/PATCH /api/v1/users/:id`, `GET /api/v1/users/me` |
 | Games | `GET/POST /api/v1/games`, `GET/DELETE /api/v1/games/:id`, `POST /api/v1/games/:id/visit` |
 | Assets | `GET/POST /api/v1/assets`, `POST /api/v1/assets/:id/purchase` |
-| Friends | `GET /api/v1/friends`, `POST /api/v1/friends/:id`, `POST /api/v1/friends/:id/accept` |
+| Friends | `GET /api/v1/friends`, `GET /api/v1/friends/requests`, `POST /api/v1/friends/:id`, `POST /api/v1/friends/:id/accept` |
 | Groups | `GET/POST /api/v1/groups`, `POST /api/v1/groups/:id/join` |
 | Messages | `GET/POST /api/v1/messages` |
 | Economy | `GET /api/v1/economy` |
@@ -85,6 +86,8 @@ Authenticated endpoints require:
 ```text
 Authorization: Bearer <token>
 ```
+
+Profile updates accept `avatarColor` values `blue`, `purple`, `green`, or `red`.
 
 ## Cloudflare Workers deployment
 
@@ -121,6 +124,8 @@ Set the generated D1 `database_id` in `wrangler.toml` (replace `REPLACE_WITH_D1_
 npx wrangler d1 migrations apply klyro-db --remote
 npm run deploy
 ```
+
+Apply pending migrations to existing databases before deploying releases that add migrations.
 
 The desktop client can use the deployed Worker by setting `KLYRO_API_URL` before launch:
 
