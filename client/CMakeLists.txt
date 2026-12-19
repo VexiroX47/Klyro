@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(KlyroClient LANGUAGES CXX C)
 
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 find_package(OpenGL REQUIRED)
 find_package(glfw3 REQUIRED)
 find_package(glm REQUIRED)

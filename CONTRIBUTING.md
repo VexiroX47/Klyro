@@ -30,10 +30,12 @@ cmake --build build/server -j
 To build the Windows desktop client locally:
 
 ```powershell
-vcpkg install glfw3:x64-windows glm:x64-windows cgltf:x64-windows stb:x64-windows
+vcpkg install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static
 cmake -S client -B build/client `
   -G "NMake Makefiles" `
   -DCMAKE_BUILD_TYPE=Release `
+  -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+  -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
   -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build/client --config Release
 ```

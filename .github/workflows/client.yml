@@ -24,7 +24,7 @@ jobs:
       - name: Install client dependencies
         shell: pwsh
         run: |
-          & C:\vcpkg\vcpkg.exe install glfw3:x64-windows glm:x64-windows cgltf:x64-windows stb:x64-windows
+          & C:\vcpkg\vcpkg.exe install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static
 
       - name: Configure and build
         shell: pwsh
@@ -36,7 +36,7 @@ jobs:
           }
 
           $vsDevCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
-          $configure = 'cmake -S client -B build/client -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake'
+          $configure = 'cmake -S client -B build/client -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake'
           $build = 'cmake --build build/client --config Release'
           cmd.exe /d /c "`"$vsDevCmd`" -arch=x64 -host_arch=x64 && $configure && $build"
           if ($LASTEXITCODE -ne 0) {
