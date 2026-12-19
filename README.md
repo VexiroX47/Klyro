@@ -1,6 +1,6 @@
-# Klyro Backend
+# Klyro
 
-A standalone C++20 REST backend for a Roblox-style platform.
+A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 
 ## Features
 
@@ -13,16 +13,36 @@ A standalone C++20 REST backend for a Roblox-style platform.
 - Direct/group chat messages
 - Moderation reports and admin resolution
 - SQLite persistence
+- OpenGL 3D desktop client with first-person controls
+- CMake builds for the backend and Windows client
 
 ## Build
+
+### Backend
 
 Requires CMake, a C++20 compiler, SQLite3, OpenSSL, cpp-httplib, and nlohmann-json.
 
 ```bash
-cmake -S . -B build
-cmake --build build -j
-./build/klyro-backend --host 0.0.0.0 --port 8080 --database data/klyro.sqlite
+cmake -S server -B build/server -DCMAKE_BUILD_TYPE=Release
+cmake --build build/server -j
+./build/server/klyro-backend --host 0.0.0.0 --port 8080 --database data/klyro.sqlite
 ```
+
+### Windows client
+
+Install CMake, Visual C++, vcpkg, GLFW, and GLM. With vcpkg as an environment-wide toolchain:
+
+```powershell
+vcpkg install glfw3:x64-windows glm:x64-windows
+cmake -S client -B build/client `
+  -G "Visual Studio 17 2022" `
+  -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+cmake --build build/client --config Release
+.\build\client\Release\klyro-client.exe
+```
+
+The client loads assets from `client/assets`. Create that directory and add the expected `Shaders`, `Models`, and `Textures` folders when running custom assets.
 
 ## API
 

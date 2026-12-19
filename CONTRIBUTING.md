@@ -19,16 +19,29 @@ Klyro requires:
 - OpenSSL
 - cpp-httplib
 - nlohmann-json
+- GLFW (for the client)
+- GLM (for the client)
 
 ```bash
-cmake -S . -B build
-cmake --build build -j
+cmake -S server -B build/server -DCMAKE_BUILD_TYPE=Release
+cmake --build build/server -j
+```
+
+To build the Windows desktop client locally:
+
+```powershell
+vcpkg install glfw3:x64-windows glm:x64-windows
+cmake -S client -B build/client `
+  -G "Visual Studio 17 2022" `
+  -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+cmake --build build/client --config Release
 ```
 
 Run the backend locally:
 
 ```bash
-./build/klyro-backend --host 0.0.0.0 --port 8080 --database data/klyro.sqlite
+./build/server/klyro-backend --host 0.0.0.0 --port 8080 --database data/klyro.sqlite
 ```
 
 Create the `data/` directory if the database does not do so automatically.
