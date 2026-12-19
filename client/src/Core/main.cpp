@@ -336,34 +336,65 @@ int main()
         const int screenWidth = window.GetWidth();
         const int screenHeight = window.GetHeight();
 
-        const float menuWidth = std::min(420.0f, screenWidth * 0.72f);
-        const float menuButtonHeight = 54.0f;
-        const float menuStartY = screenHeight * 0.48f;
-        const float menuX = (screenWidth - menuWidth) * 0.5f;
+        const float topbarHeight = 64.0f;
+        const float sidebarWidth = 190.0f;
+        const float contentMargin = 28.0f;
+        const float cardGap = 18.0f;
+        const float cardHeight = 170.0f;
+        const float contentWidth = std::max(300.0f,
+                                            static_cast<float>(screenWidth) - sidebarWidth - contentMargin * 2.0f);
+        int cardColumns = std::clamp(static_cast<int>((contentWidth + cardGap) / (220.0f + cardGap)),
+                                     1, 4);
+        const float cardWidth = (contentWidth - cardGap * (cardColumns - 1)) / cardColumns;
+        const float cardStartX = sidebarWidth + contentMargin;
+        const float cardStartY = 180.0f;
+
+        const char* gameNames[] = {
+            "KLYRO PLAZA",
+            "BLOCK WORLD",
+            "TEST ARENA",
+            "NIGHT CITY",
+            "THE LAB",
+            "SKY RUN",
+            "CITY RP",
+            "OBBY RUN",
+        };
+        const glm::vec3 gameColors[] = {
+            glm::vec3(0.32f, 0.48f, 0.95f),
+            glm::vec3(0.28f, 0.65f, 0.44f),
+            glm::vec3(0.90f, 0.34f, 0.34f),
+            glm::vec3(0.45f, 0.36f, 0.82f),
+            glm::vec3(0.92f, 0.68f, 0.24f),
+            glm::vec3(0.28f, 0.72f, 0.80f),
+            glm::vec3(0.62f, 0.42f, 0.78f),
+            glm::vec3(0.36f, 0.78f, 0.58f),
+        };
 
         if (homeScreen && mousePressed)
         {
-            if (mousePosition.x >= menuX && mousePosition.x <= menuX + menuWidth)
+            if (mousePosition.x >= 12.0f && mousePosition.x <= 78.0f &&
+                mousePosition.y >= screenHeight - 58.0f &&
+                mousePosition.y <= screenHeight - 20.0f)
             {
-                if (mousePosition.y >= menuStartY &&
-                    mousePosition.y <= menuStartY + menuButtonHeight)
-                {
-                    homeScreen = false;
-                    window.SetCursorCaptured(true);
-                }
-                else if (mousePosition.y >= menuStartY + 72.0f &&
-                         mousePosition.y <= menuStartY + 72.0f + menuButtonHeight)
+                window.Close();
+            }
+
+            for (int i = 0; i < 8; ++i)
+            {
+                int column = i % cardColumns;
+                int row = i / cardColumns;
+                float cardX = cardStartX + column * (cardWidth + cardGap);
+                float cardY = cardStartY + row * (cardHeight + cardGap);
+                if (mousePosition.x >= cardX && mousePosition.x <= cardX + cardWidth &&
+                    mousePosition.y >= cardY && mousePosition.y <= cardY + cardHeight)
                 {
                     player.position = glm::vec3(0.0f, 0.0f, 9.0f);
                     player.velocity = glm::vec3(0.0f);
+                    player.camera.pitch = 0.0f;
                     impacts.clear();
                     homeScreen = false;
                     window.SetCursorCaptured(true);
-                }
-                else if (mousePosition.y >= menuStartY + 144.0f &&
-                         mousePosition.y <= menuStartY + 144.0f + menuButtonHeight)
-                {
-                    window.Close();
+                    break;
                 }
             }
         }
@@ -500,23 +531,74 @@ int main()
         else
         {
             hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
-                     static_cast<float>(screenHeight), glm::vec3(0.025f, 0.03f, 0.06f), 0.82f);
-            hud.DrawTextCentered("KLYRO", screenWidth * 0.5f, screenHeight * 0.23f, 74.0f,
-                                 glm::vec3(0.95f, 0.95f, 1.0f));
+                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.055f, 0.09f), 1.0f);
 
-            const float buttonY[] = { menuStartY, menuStartY + 72.0f, menuStartY + 144.0f };
-            const char* labels[] = { "CONTINUE", "NEW GAME", "QUIT" };
-            for (int i = 0; i < 3; ++i)
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth), topbarHeight,
+                     glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
+            hud.Rect(0.0f, 0.0f, sidebarWidth, topbarHeight,
+                     glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
+
+            hud.DrawText("KLYRO", 28.0f, 18.0f, 28.0f,
+                         glm::vec3(0.55f, 0.70f, 1.0f));
+
+            hud.DrawText("DISCOVER", 220.0f, 24.0f, 16.0f,
+                         glm::vec3(0.95f));
+            hud.DrawText("MARKETPLACE", 340.0f, 24.0f, 16.0f,
+                         glm::vec3(0.72f));
+            hud.DrawText("CREATE", 500.0f, 24.0f, 16.0f,
+                         glm::vec3(0.72f));
+            hud.DrawText("GUEST", screenWidth - 150.0f, 24.0f, 16.0f,
+                         glm::vec3(0.95f));
+
+            hud.Rect(0.0f, topbarHeight, sidebarWidth,
+                     static_cast<float>(screenHeight) - topbarHeight,
+                     glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
+
+            const char* sidebarLabels[] = {
+                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY", "GROUPS"
+            };
+            for (int i = 0; i < 7; ++i)
             {
-                bool hovered = mousePosition.x >= menuX &&
-                               mousePosition.x <= menuX + menuWidth &&
-                               mousePosition.y >= buttonY[i] &&
-                               mousePosition.y <= buttonY[i] + menuButtonHeight;
-                hud.Rect(menuX, buttonY[i], menuWidth, menuButtonHeight,
-                         hovered ? glm::vec3(0.20f, 0.32f, 0.62f) : glm::vec3(0.10f, 0.12f, 0.18f),
-                         hovered ? 1.0f : 0.92f);
-                hud.DrawTextCentered(labels[i], screenWidth * 0.5f,
-                                     buttonY[i] + 15.0f, 24.0f, glm::vec3(1.0f));
+                float rowY = topbarHeight + 26.0f + i * 54.0f;
+                if (i == 0)
+                    hud.Rect(12.0f, rowY - 8.0f, sidebarWidth - 24.0f, 38.0f,
+                             glm::vec3(0.12f, 0.18f, 0.31f), 1.0f);
+                hud.DrawText(sidebarLabels[i], 28.0f, rowY, 16.0f,
+                             i == 0 ? glm::vec3(0.82f, 0.90f, 1.0f) : glm::vec3(0.78f));
+            }
+
+            hud.Rect(12.0f, screenHeight - 58.0f, 66.0f, 38.0f,
+                     glm::vec3(0.18f, 0.09f, 0.11f), 1.0f);
+            hud.DrawText("QUIT", 25.0f, screenHeight - 48.0f, 16.0f,
+                         glm::vec3(1.0f, 0.55f, 0.55f));
+
+            hud.DrawText("HOME", cardStartX, 92.0f, 18.0f,
+                         glm::vec3(0.90f));
+            hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
+                         glm::vec3(1.0f));
+
+            for (int i = 0; i < 8; ++i)
+            {
+                int column = i % cardColumns;
+                int row = i / cardColumns;
+                float cardX = cardStartX + column * (cardWidth + cardGap);
+                float cardY = cardStartY + row * (cardHeight + cardGap);
+                bool hovered = mousePosition.x >= cardX &&
+                               mousePosition.x <= cardX + cardWidth &&
+                               mousePosition.y >= cardY &&
+                               mousePosition.y <= cardY + cardHeight;
+
+                hud.Rect(cardX, cardY, cardWidth, cardHeight,
+                         glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                hud.Rect(cardX, cardY, cardWidth, cardHeight * 0.58f,
+                         hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f);
+                hud.Rect(cardX + 12.0f, cardY + cardHeight - 62.0f, cardWidth - 24.0f, 50.0f,
+                         glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                hud.DrawText(gameNames[i], cardX + 20.0f, cardY + cardHeight - 48.0f,
+                             16.0f, glm::vec3(0.95f));
+                hud.DrawText("PLAY", cardX + 20.0f, cardY + cardHeight - 25.0f,
+                             12.0f, hovered ? glm::vec3(0.55f, 0.75f, 1.0f) :
+                                              glm::vec3(0.65f));
             }
         }
 
