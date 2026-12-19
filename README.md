@@ -64,6 +64,8 @@ Create the branded Windows installer after the build:
 & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DOUTDIR=$((Resolve-Path build/client).Path)" "/DVERSION=1.0.0" installer/KlyroInstaller.nsi
 ```
 
+The setup uses a Klyro-branded wizard, solid LZMA compression, a selectable install location, and an optional desktop shortcut.
+
 The client loads assets from `client/assets`. Create that directory and add the expected `Shaders`, `Models`, and `Textures` folders when running custom assets.
 
 ## API
