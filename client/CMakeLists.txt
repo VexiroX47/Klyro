@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.16)
+project(KlyroClient LANGUAGES CXX C)
+
+find_package(OpenGL REQUIRED)
+find_package(glfw3 REQUIRED)
+find_package(glm REQUIRED)
+
+file(GLOB_RECURSE KLYRO_CLIENT_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+)
+list(APPEND KLYRO_CLIENT_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ThirdParty/glad/src/glad.c"
+)
+
+add_executable(klyro-client ${KLYRO_CLIENT_SOURCES})
+target_compile_features(klyro-client PRIVATE cxx_std_20)
+target_include_directories(klyro-client PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ThirdParty/glad/include"
+)
+target_compile_definitions(klyro-client PRIVATE ENGINE_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+target_link_libraries(klyro-client PRIVATE OpenGL::GL glfw glm::glm)

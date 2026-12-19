@@ -1,0 +1,43 @@
+name: Build Windows client
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-client:
+    name: Build Windows client
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install client dependencies
+        shell: pwsh
+        run: |
+          & C:\vcpkg\vcpkg.exe install glfw3:x64-windows glm:x64-windows
+
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S client -B build/client `
+            -G "Visual Studio 17 2022" `
+            -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+          cmake --build build/client --config Release
+
+      - name: Upload client executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: klyro-windows-x64
+          path: build/client/Release/klyro-client.exe
+          if-no-files-found: error

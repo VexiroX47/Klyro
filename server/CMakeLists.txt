@@ -5,6 +5,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+add_compile_options(
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror=return-type
+    -D_FORTIFY_SOURCE=2
+    -fstack-protector-strong
+    -fPIE
+)
+add_link_options(-pie -Wl,-z,relro,-z,now)
+
 find_package(nlohmann_json REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(OpenSSL REQUIRED)
