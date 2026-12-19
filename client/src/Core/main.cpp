@@ -29,6 +29,7 @@
 #include "Scene/Gun.h"
 #include "Scene/Raycast.h"
 #include "Scene/ViewModel.h"
+#include "Net/ApiClient.h"
 
 struct CubeDef
 {
@@ -218,6 +219,16 @@ static int RunApp()
 
     Gun gun;
     std::vector<Impact> impacts;
+    ApiClient api("127.0.0.1", 8080);
+    api.FetchGames();
+    std::string loginUsername;
+    std::string loginPassword;
+    std::string signupDisplayName;
+    bool authScreen = true;
+    bool signupMode = false;
+    int activeTextField = 0;
+    bool backspaceWasDown = false;
+    std::string authStatus = "Sign in to Klyro";
     bool key1WasDown = false;
     bool fireWasDown = false;
     bool keyRWasDown = false;
@@ -258,6 +269,31 @@ static int RunApp()
         bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
         bool mousePressed = mouseDown && !mouseWasDown;
         mouseWasDown = mouseDown;
+
+        std::string typedText = window.ConsumeTypedText();
+        if (!typedText.empty())
+        {
+            if (activeTextField == 0)
+                loginUsername += typedText;
+            else if (activeTextField == 1)
+                loginPassword += typedText;
+            else if (activeTextField == 2)
+                signupDisplayName += typedText;
+            if (loginUsername.size() > 32) loginUsername.resize(32);
+            if (loginPassword.size() > 128) loginPassword.resize(128);
+            if (signupDisplayName.size() > 32) signupDisplayName.resize(32);
+        }
+
+        bool backspaceDown = window.IsKeyDown(GLFW_KEY_BACKSPACE);
+        if (backspaceDown && !backspaceWasDown)
+        {
+            std::string* field = activeTextField == 0 ? &loginUsername :
+                                 activeTextField == 1 ? &loginPassword :
+                                 &signupDisplayName;
+            if (!field->empty())
+                field->pop_back();
+        }
+        backspaceWasDown = backspaceDown;
 
         PlayerInput input;
         bool fireHeld = false;
@@ -337,6 +373,69 @@ static int RunApp()
         const int screenWidth = window.GetWidth();
         const int screenHeight = window.GetHeight();
 
+        if (authScreen && mousePressed)
+        {
+            const float panelWidth = std::min(460.0f, screenWidth * 0.75f);
+            const float panelHeight = signupMode ? 430.0f : 360.0f;
+            const float panelX = (screenWidth - panelWidth) * 0.5f;
+            const float panelY = (screenHeight - panelHeight) * 0.5f;
+            const float fieldX = panelX + 60.0f;
+            const float fieldWidth = panelWidth - 120.0f;
+
+            if (mousePosition.x >= fieldX && mousePosition.x <= fieldX + fieldWidth &&
+                mousePosition.y >= panelY + 150.0f && mousePosition.y <= panelY + 190.0f)
+                activeTextField = 0;
+            if (mousePosition.x >= fieldX && mousePosition.x <= fieldX + fieldWidth &&
+                mousePosition.y >= panelY + 210.0f && mousePosition.y <= panelY + 250.0f)
+                activeTextField = 1;
+            if (signupMode &&
+                mousePosition.x >= fieldX && mousePosition.x <= fieldX + fieldWidth &&
+                mousePosition.y >= panelY + 90.0f && mousePosition.y <= panelY + 130.0f)
+                activeTextField = 2;
+
+            if (mousePosition.x >= fieldX && mousePosition.x <= fieldX + fieldWidth &&
+                mousePosition.y >= panelY + panelHeight - 92.0f &&
+                mousePosition.y <= panelY + panelHeight - 52.0f)
+            {
+                ApiResult result;
+                if (signupMode)
+                {
+                    result = api.Signup(loginUsername,
+                                        loginPassword,
+                                        signupDisplayName.empty() ? loginUsername : signupDisplayName);
+                    if (result.ok)
+                    {
+                        result = api.Login(loginUsername, loginPassword);
+                        if (result.ok)
+                        {
+                            authScreen = false;
+                            homeScreen = true;
+                            authStatus = "Signed in";
+                            api.FetchGames();
+                        }
+                    }
+                }
+                else
+                {
+                    result = api.Login(loginUsername, loginPassword);
+                    if (result.ok)
+                    {
+                        authScreen = false;
+                        homeScreen = true;
+                        authStatus = "Signed in";
+                        api.FetchGames();
+                    }
+                }
+                if (!result.ok)
+                    authStatus = result.message;
+            }
+
+            if (mousePosition.x >= panelX + 20.0f && mousePosition.x <= panelX + panelWidth - 20.0f &&
+                mousePosition.y >= panelY + panelHeight - 42.0f &&
+                mousePosition.y <= panelY + panelHeight - 18.0f)
+                signupMode = !signupMode;
+        }
+
         const float topbarHeight = 64.0f;
         const float sidebarWidth = 190.0f;
         const float contentMargin = 28.0f;
@@ -378,7 +477,10 @@ static int RunApp()
                 if (mousePosition.x >= 220.0f && mousePosition.x <= 300.0f)
                     activePage = 0;
                 else if (mousePosition.x >= 340.0f && mousePosition.x <= 470.0f)
+                {
                     activePage = 8;
+                    api.FetchEconomy();
+                }
                 else if (mousePosition.x >= 500.0f && mousePosition.x <= 575.0f)
                     activePage = 9;
             }
@@ -394,6 +496,27 @@ static int RunApp()
                     mousePosition.y <= rowY + 30.0f)
                 {
                     activePage = i == 0 ? 0 : i;
+                    if (i == 1) api.FetchMe();
+                    else if (i == 2) api.FetchMessages();
+                    else if (i == 3) api.FetchFriends();
+                    else if (i == 5) api.FetchInventory();
+                    else if (i == 6) api.FetchGroups();
+                }
+            }
+
+            if (activePage == 1)
+            {
+                float logoutY = screenHeight - 92.0f;
+                if (mousePosition.x >= cardStartX &&
+                    mousePosition.x <= cardStartX + 180.0f &&
+                    mousePosition.y >= logoutY &&
+                    mousePosition.y <= logoutY + 40.0f)
+                {
+                    api.Logout();
+                    authScreen = true;
+                    homeScreen = true;
+                    loginPassword.clear();
+                    authStatus = "Signed out";
                 }
             }
 
@@ -556,6 +679,62 @@ static int RunApp()
                 }
             }
         }
+        else if (authScreen)
+        {
+            const float panelWidth = std::min(460.0f, static_cast<float>(screenWidth) * 0.75f);
+            const float panelHeight = signupMode ? 430.0f : 360.0f;
+            const float panelX = (screenWidth - panelWidth) * 0.5f;
+            const float panelY = (screenHeight - panelHeight) * 0.5f;
+            const float fieldX = panelX + 60.0f;
+            const float fieldWidth = panelWidth - 120.0f;
+
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.055f, 0.09f), 1.0f);
+            hud.Rect(panelX, panelY, panelWidth, panelHeight,
+                     glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
+            hud.DrawTextCentered("KLYRO", screenWidth * 0.5f, panelY + 28.0f, 34.0f,
+                                 glm::vec3(0.55f, 0.70f, 1.0f));
+            hud.DrawTextCentered(signupMode ? "CREATE ACCOUNT" : "SIGN IN",
+                                 screenWidth * 0.5f, panelY + 74.0f, 18.0f,
+                                 glm::vec3(0.90f));
+
+            if (signupMode)
+            {
+                hud.Rect(fieldX, panelY + 90.0f, fieldWidth, 40.0f,
+                         activeTextField == 2 ? glm::vec3(0.18f, 0.22f, 0.31f) :
+                                                glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                hud.DrawText(signupDisplayName.empty() ? "DISPLAY NAME" : signupDisplayName,
+                             fieldX + 14.0f, panelY + 101.0f, 16.0f,
+                             signupDisplayName.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+            }
+
+            hud.Rect(fieldX, panelY + 150.0f, fieldWidth, 40.0f,
+                     activeTextField == 0 ? glm::vec3(0.18f, 0.22f, 0.31f) :
+                                            glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+            hud.DrawText(loginUsername.empty() ? "USERNAME" : loginUsername,
+                         fieldX + 14.0f, panelY + 161.0f, 16.0f,
+                         loginUsername.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+
+            hud.Rect(fieldX, panelY + 210.0f, fieldWidth, 40.0f,
+                     activeTextField == 1 ? glm::vec3(0.18f, 0.22f, 0.31f) :
+                                            glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+            std::string passwordText(loginPassword.size(), '*');
+            hud.DrawText(loginPassword.empty() ? "PASSWORD" : passwordText,
+                         fieldX + 14.0f, panelY + 221.0f, 16.0f,
+                         loginPassword.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+
+            hud.Rect(fieldX, panelY + panelHeight - 92.0f, fieldWidth, 40.0f,
+                     glm::vec3(0.24f, 0.42f, 0.82f), 1.0f);
+            hud.DrawTextCentered(signupMode ? "CREATE ACCOUNT" : "SIGN IN",
+                                 panelX + panelWidth * 0.5f,
+                                 panelY + panelHeight - 81.0f, 16.0f,
+                                 glm::vec3(1.0f));
+            hud.DrawTextCentered(signupMode ? "Already have an account? SIGN IN" :
+                                              "New to Klyro? CREATE ACCOUNT",
+                                 panelX + panelWidth * 0.5f,
+                                 panelY + panelHeight - 31.0f, 12.0f,
+                                 glm::vec3(0.68f));
+        }
         else
         {
             hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
@@ -632,7 +811,10 @@ static int RunApp()
                              hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f);
                     hud.Rect(cardX + 12.0f, cardY + cardHeight - 62.0f, cardWidth - 24.0f, 50.0f,
                              glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
-                    hud.DrawText(gameNames[i], cardX + 20.0f, cardY + cardHeight - 48.0f,
+                    const char* gameName = gameNames[i];
+                    if (i < static_cast<int>(api.Games().size()))
+                        gameName = api.Games()[i].name.c_str();
+                    hud.DrawText(gameName, cardX + 20.0f, cardY + cardHeight - 48.0f,
                                  16.0f, glm::vec3(0.95f));
                     hud.DrawText("PLAY", cardX + 20.0f, cardY + cardHeight - 25.0f,
                                  12.0f, hovered ? glm::vec3(0.55f, 0.75f, 1.0f) :
@@ -654,8 +836,27 @@ static int RunApp()
                 hud.DrawText(pageTitle, cardStartX, 92.0f, 18.0f, glm::vec3(0.90f));
                 hud.Rect(cardStartX, 132.0f, contentWidth, 230.0f,
                          glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
-                hud.DrawTextCentered("COMING SOON", cardStartX + contentWidth * 0.5f,
-                                     220.0f, 32.0f, glm::vec3(0.72f));
+                if (activePage == 1)
+                {
+                    const KlyroUser& user = api.CurrentUser();
+                    hud.DrawText("USERNAME", cardStartX + 30.0f, 170.0f, 14.0f,
+                                 glm::vec3(0.55f, 0.70f, 1.0f));
+                    hud.DrawText(user.username.empty() ? "GUEST" : user.username,
+                                 cardStartX + 30.0f, 195.0f, 22.0f, glm::vec3(1.0f));
+                    hud.DrawText("DISPLAY NAME", cardStartX + 30.0f, 235.0f, 14.0f,
+                                 glm::vec3(0.55f, 0.70f, 1.0f));
+                    hud.DrawText(user.displayName.empty() ? "GUEST" : user.displayName,
+                                 cardStartX + 30.0f, 260.0f, 22.0f, glm::vec3(1.0f));
+                    hud.Rect(cardStartX + 30.0f, screenHeight - 92.0f, 180.0f, 40.0f,
+                             glm::vec3(0.55f, 0.20f, 0.20f), 1.0f);
+                    hud.DrawTextCentered("LOG OUT", cardStartX + 120.0f,
+                                         screenHeight - 79.0f, 16.0f, glm::vec3(1.0f));
+                }
+                else
+                {
+                    hud.DrawTextCentered("COMING SOON", cardStartX + contentWidth * 0.5f,
+                                         220.0f, 32.0f, glm::vec3(0.72f));
+                }
             }
         }
 

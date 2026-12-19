@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <string>
 
 struct GLFWwindow;
 
@@ -21,6 +22,8 @@ public:
     glm::vec2 GetMouseDelta();
     void SetCursorCaptured(bool captured);
     glm::vec2 GetMousePosition() const;
+    void AppendTypedText(unsigned int codepoint);
+    std::string ConsumeTypedText();
 
     int GetWidth() const;
     int GetHeight() const;
@@ -31,4 +34,5 @@ private:
     double m_LastMouseX = 0.0;
     double m_LastMouseY = 0.0;
     bool m_FirstMouse = true;
+    std::string m_TypedText;
 };

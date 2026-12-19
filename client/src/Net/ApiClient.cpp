@@ -1,0 +1,168 @@
+#define CPPHTTPLIB_OPENSSL_SUPPORT
+#include "ApiClient.h"
+
+#include <httplib.h>
+
+ApiClient::ApiClient(std::string host, int port)
+    : m_Host(std::move(host)), m_Port(port)
+{
+}
+
+ApiResult ApiClient::Request(const char* method, const std::string& path,
+                             const nlohmann::json& body, bool authenticated)
+{
+    httplib::Client http(m_Host, m_Port);
+    http.set_connection_timeout(3);
+    http.set_read_timeout(5);
+
+    httplib::Headers headers;
+    headers.emplace("Content-Type", "application/json");
+    if (authenticated && !m_Token.empty())
+        headers.emplace("Authorization", "Bearer " + m_Token);
+
+    httplib::Result result;
+    std::string payload = body.dump();
+    if (std::string(method) == "GET")
+        result = http.Get(path, headers);
+    else if (std::string(method) == "POST")
+        result = http.Post(path, headers, payload, "application/json");
+    else if (std::string(method) == "PATCH")
+        result = http.Patch(path, headers, payload, "application/json");
+    else
+        return {false, 0, "Unsupported request", nlohmann::json::object()};
+
+    if (!result)
+        return {false, 0, "Cannot connect to localhost:8080", nlohmann::json::object()};
+
+    ApiResult response;
+    response.status = result->status;
+    response.ok = result->status >= 200 && result->status < 300;
+
+    nlohmann::json parsed = nlohmann::json::parse(result->body, nullptr, false);
+    if (!parsed.is_discarded())
+        response.data = parsed;
+
+    if (response.data.is_object() && response.data.contains("error"))
+        response.message = response.data["error"].get<std::string>();
+    else if (response.data.is_object() && response.data.contains("message"))
+        response.message = response.data["message"].get<std::string>();
+    else
+        response.message = response.ok ? "Success" : "Request failed";
+
+    return response;
+}
+
+void ApiClient::ParseUser(const nlohmann::json& data)
+{
+    m_CurrentUser.id = data.value("id", 0LL);
+    m_CurrentUser.username = data.value("username", "");
+    m_CurrentUser.displayName = data.value("displayName", "");
+    m_CurrentUser.bio = data.value("bio", "");
+    m_CurrentUser.role = data.value("role", "");
+    m_CurrentUser.balance = data.value("balance", 0LL);
+}
+
+ApiResult ApiClient::Login(const std::string& username, const std::string& password)
+{
+    ApiResult result = Request("POST", "/api/v1/auth/login",
+                               {{"username", username}, {"password", password}});
+    if (result.ok)
+    {
+        if (result.data.contains("token"))
+            m_Token = result.data["token"].get<std::string>();
+        ParseUser(result.data);
+    }
+    return result;
+}
+
+ApiResult ApiClient::Signup(const std::string& username, const std::string& password,
+                            const std::string& displayName)
+{
+    return Request("POST", "/api/v1/auth/signup",
+                   {{"username", username}, {"password", password},
+                    {"displayName", displayName}});
+}
+
+ApiResult ApiClient::Logout()
+{
+    ApiResult result = Request("POST", "/api/v1/auth/logout", {}, true);
+    if (result.ok)
+    {
+        m_Token.clear();
+        m_CurrentUser = KlyroUser{};
+    }
+    return result;
+}
+
+ApiResult ApiClient::FetchMe()
+{
+    ApiResult result = Request("GET", "/api/v1/users/me", {}, true);
+    if (result.ok)
+        ParseUser(result.data);
+    return result;
+}
+
+ApiResult ApiClient::FetchGames()
+{
+    ApiResult result = Request("GET", "/api/v1/games");
+    m_Games.clear();
+    if (result.ok && result.data.contains("games"))
+    {
+        for (const auto& game : result.data["games"])
+        {
+            KlyroGame item;
+            item.id = game.value("id", 0LL);
+            item.name = game.value("name", "Untitled");
+            item.description = game.value("description", "");
+            item.genre = game.value("genre", "All");
+            item.visits = game.value("visits", 0LL);
+            item.playing = game.value("playing", 0LL);
+            m_Games.push_back(item);
+        }
+    }
+    return result;
+}
+
+ApiResult ApiClient::FetchInventory()
+{
+    return Request("GET", "/api/v1/inventory", {}, true);
+}
+
+ApiResult ApiClient::FetchFriends()
+{
+    return Request("GET", "/api/v1/friends", {}, true);
+}
+
+ApiResult ApiClient::FetchGroups()
+{
+    return Request("GET", "/api/v1/groups", {}, true);
+}
+
+ApiResult ApiClient::FetchMessages()
+{
+    return Request("GET", "/api/v1/messages", {}, true);
+}
+
+ApiResult ApiClient::FetchEconomy()
+{
+    return Request("GET", "/api/v1/economy", {}, true);
+}
+
+ApiResult ApiClient::UpdateProfile(const std::string& displayName, const std::string& bio)
+{
+    if (m_CurrentUser.id == 0)
+        return {false, 0, "Not logged in", nlohmann::json::object()};
+    ApiResult result = Request("PATCH", "/api/v1/users/" + std::to_string(m_CurrentUser.id),
+                               {{"displayName", displayName}, {"bio", bio}}, true);
+    if (result.ok)
+        ParseUser(result.data);
+    return result;
+}
+
+ApiResult ApiClient::CreateGame(const std::string& name, const std::string& description)
+{
+    return Request("POST", "/api/v1/games",
+                   {{"name", name}, {"description", description},
+                    {"genre", "All"}, {"maxPlayers", 50}, {"isPrivate", false}},
+                   true);
+}

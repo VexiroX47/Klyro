@@ -28,6 +28,12 @@ Window::Window(int width, int height, const char* title)
 
     glfwMakeContextCurrent(m_Handle);
     glfwSwapInterval(1); // vsync
+    glfwSetWindowUserPointer(m_Handle, this);
+    glfwSetCharCallback(m_Handle, [](GLFWwindow* handle, unsigned int codepoint)
+    {
+        if (auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle)))
+            window->AppendTypedText(codepoint);
+    });
 
     // this is to load the openGL functions
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
@@ -92,6 +98,19 @@ glm::vec2 Window::GetMousePosition() const
     double x, y;
     glfwGetCursorPos(m_Handle, &x, &y);
     return glm::vec2(static_cast<float>(x), static_cast<float>(y));
+}
+
+void Window::AppendTypedText(unsigned int codepoint)
+{
+    if (codepoint < 128)
+        m_TypedText.push_back(static_cast<char>(codepoint));
+}
+
+std::string Window::ConsumeTypedText()
+{
+    std::string text = std::move(m_TypedText);
+    m_TypedText.clear();
+    return text;
 }
 
 int Window::GetWidth() const
