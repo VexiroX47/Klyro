@@ -1,8 +1,0 @@
-.git
-.github
-.gitignore
-build
-data
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal

@@ -35,7 +35,7 @@ cmake --build build/server -j
 
 ### Windows client
 
-The client uses the local account backend at `localhost:8080`; start the backend before signing in or creating an account. If using Docker Desktop, make sure the container publishes port `8080` to the host (for example, `127.0.0.1:8080->8080/tcp`). A running container without a port mapping is not reachable by the client.
+The client uses the local account backend at `localhost:8080`; start the backend before signing in or creating an account.
 
 Check backend connectivity with:
 
@@ -125,7 +125,7 @@ npm run deploy
 The desktop client can use the deployed Worker by setting `KLYRO_API_URL` before launch:
 
 ```powershell
-$env:KLYRO_API_URL="https://klyro-api.your-subdomain.workers.dev"
+$env:KLYRO_API_URL="https://klyro.whisk918.workers.dev"
 .\klyro-client.exe
 ```
 
@@ -136,26 +136,3 @@ $env:KLYRO_API_URL="https://klyro-api.your-subdomain.workers.dev"
 - [Security policy](SECURITY.md)
 - [Accessibility statement](ACCESSIBILITY.md)
 - [License](LICENSE)
-
-## Docker
-
-Build and run the backend locally from the repository root:
-
-```bash
-docker build -t klyro-backend -f server/Dockerfile server
-docker run --rm -p 127.0.0.1:8080:8080 -v klyro-data:/app/data klyro-backend
-```
-
-To use the published image:
-
-```bash
-docker run --rm -p 127.0.0.1:8080:8080 -v klyro-data:/app/data ghcr.io/klyrox101010/klyro:latest
-```
-
-Docker Desktop must show the `8080` port mapping for the container. If the container was created without one, stop it and create a new container with the mapping; Docker cannot add published ports to an existing container. The backend stores SQLite data at `/app/data/klyro.sqlite`.
-
-Published images are available from GitHub Container Registry:
-
-```bash
-docker pull ghcr.io/klyrox101010/klyro:latest
-```
