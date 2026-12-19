@@ -25,6 +25,7 @@ jobs:
         shell: pwsh
         run: |
           & C:\vcpkg\vcpkg.exe install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static
+          choco install nsis -y --no-progress
 
       - name: Configure and build
         shell: pwsh
@@ -38,7 +39,8 @@ jobs:
           $vsDevCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
           $configure = 'cmake -S client -B build/client -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake'
           $build = 'cmake --build build/client --config Release'
-          cmd.exe /d /c "`"$vsDevCmd`" -arch=x64 -host_arch=x64 && $configure && $build"
+          $package = 'cpack -G NSIS --config build/client/CPackConfig.cmake'
+          cmd.exe /d /c "`"$vsDevCmd`" -arch=x64 -host_arch=x64 && $configure && $build && $package"
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
@@ -49,6 +51,13 @@ jobs:
           New-Item -ItemType Directory -Force build/client/package | Out-Null
           Copy-Item build/client/klyro-client.exe build/client/package/
           Copy-Item -Recurse build/client/assets build/client/package/
+          $installer = Get-ChildItem build/client -Filter '*.exe' |
+            Where-Object { $_.Name -ne 'klyro-client.exe' } |
+            Select-Object -First 1
+          if (-not $installer) {
+            throw "Klyro installer was not created"
+          }
+          Copy-Item $installer.FullName build/client/package/Klyro-Setup.exe
 
       - name: Upload client executable
         uses: actions/upload-artifact@v4

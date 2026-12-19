@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(KlyroClient LANGUAGES CXX C)
+project(KlyroClient VERSION 1.0.0 LANGUAGES CXX C)
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -39,3 +39,21 @@ add_custom_command(TARGET klyro-client POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/assets"
         "$<TARGET_FILE_DIR:klyro-client>/assets"
 )
+
+install(TARGETS klyro-client RUNTIME DESTINATION bin)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    DESTINATION bin
+)
+
+set(CPACK_GENERATOR "NSIS")
+set(CPACK_PACKAGE_NAME "Klyro")
+set(CPACK_PACKAGE_VENDOR "Klyro")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Klyro desktop client")
+set(CPACK_PACKAGE_EXECUTABLES "klyro-client" "Klyro")
+set(CPACK_CREATE_DESKTOP_LINKS "klyro-client")
+set(CPACK_NSIS_DISPLAY_NAME "Klyro")
+set(CPACK_NSIS_PACKAGE_NAME "Klyro")
+set(CPACK_NSIS_MODIFY_PATH OFF)
+set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+include(CPack)

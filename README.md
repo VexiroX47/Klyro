@@ -17,6 +17,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Roblox-style Klyro homepage with navigation, sidebar, recommended game cards, and click-to-launch games
 - Calibri-compatible Carlito UI font bundled with the desktop client
 - Windows builds launch directly into the GUI without a command prompt window
+- Windows artifacts include a portable folder and a `Klyro-Setup.exe` NSIS installer
 - CMake builds for the backend and Windows client
 
 ## Build
@@ -45,6 +46,12 @@ cmake -S client -B build/client `
   -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build/client --config Release
 .\build\client\klyro-client.exe
+```
+
+Create the Windows installer after the build:
+
+```powershell
+cpack -G NSIS --config build/client/CPackConfig.cmake
 ```
 
 The client loads assets from `client/assets`. Create that directory and add the expected `Shaders`, `Models`, and `Textures` folders when running custom assets.
