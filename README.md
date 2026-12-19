@@ -44,3 +44,28 @@ Authenticated endpoints require:
 ```text
 Authorization: Bearer <token>
 ```
+
+## Contributing and Community
+
+- [Contributing guide](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Security policy](SECURITY.md)
+- [Accessibility statement](ACCESSIBILITY.md)
+- [License](LICENSE)
+
+## Docker
+
+Build the image locally:
+
+```bash
+docker build -t klyro-backend .
+docker run --rm -p 8080:8080 -v klyro-data:/app/data klyro-backend
+```
+
+The image listens on port `8080` and stores SQLite data at `/app/data/klyro.sqlite`.
+
+Published images are available from GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/klyrox101010/klyro:latest
+```

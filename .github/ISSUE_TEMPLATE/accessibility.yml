@@ -1,0 +1,42 @@
+name: Accessibility Issue
+description: Report an accessibility or usability barrier
+title: "[Accessibility]: "
+labels:
+  - accessibility
+body:
+  - type: textarea
+    id: affected
+    attributes:
+      label: Affected Area
+      description: Endpoint, command, response, or documentation page
+    validations:
+      required: true
+  - type: textarea
+    id: barrier
+    attributes:
+      label: Barrier
+      description: What prevents or makes use difficult?
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: Who is affected and under what circumstances?
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Outcome
+    validations:
+      required: true
+  - type: textarea
+    id: assistive
+    attributes:
+      label: Environment
+      description: Browser, assistive technology, terminal, or OS
