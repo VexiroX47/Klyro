@@ -3,7 +3,6 @@
 #include <glm/glm.hpp>
 
 struct GLFWwindow;
-GLFWwindow* GetHandle() const { return m_Handle; }
 
 class Window
 {
@@ -25,6 +24,7 @@ public:
     int GetWidth() const;
     int GetHeight() const;
     float GetAspect() const;
+    GLFWwindow* GetHandle() const;
 
 private:
     GLFWwindow* m_Handle = nullptr;

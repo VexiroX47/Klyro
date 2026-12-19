@@ -33,7 +33,7 @@ cmake --build build/server -j
 Install CMake, Visual C++, vcpkg, GLFW, and GLM. With vcpkg as an environment-wide toolchain:
 
 ```powershell
-vcpkg install glfw3:x64-windows glm:x64-windows
+vcpkg install glfw3:x64-windows glm:x64-windows cgltf:x64-windows stb:x64-windows
 cmake -S client -B build/client `
   -G "NMake Makefiles" `
   -DCMAKE_BUILD_TYPE=Release `

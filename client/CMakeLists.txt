@@ -4,6 +4,8 @@ project(KlyroClient LANGUAGES CXX C)
 find_package(OpenGL REQUIRED)
 find_package(glfw3 REQUIRED)
 find_package(glm REQUIRED)
+find_path(CGLTF_INCLUDE_DIR NAMES cgltf.h REQUIRED)
+find_path(STB_INCLUDE_DIR NAMES stb_image.h REQUIRED)
 
 file(GLOB_RECURSE KLYRO_CLIENT_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -17,6 +19,8 @@ target_compile_features(klyro-client PRIVATE cxx_std_20)
 target_include_directories(klyro-client PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ThirdParty/glad/include"
+    "${CGLTF_INCLUDE_DIR}"
+    "${STB_INCLUDE_DIR}"
 )
 target_compile_definitions(klyro-client PRIVATE ENGINE_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_link_libraries(klyro-client PRIVATE OpenGL::GL glfw glm::glm)

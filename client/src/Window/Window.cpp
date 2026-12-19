@@ -29,7 +29,7 @@ Window::Window(int width, int height, const char* title)
     glfwMakeContextCurrent(m_Handle);
     glfwSwapInterval(1); // vsync
 
-    // this is to load the openGL functions 
+    // this is to load the openGL functions
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
     {
         std::cerr << "Failed to load OpenGL functions\n";
@@ -105,6 +105,11 @@ float Window::GetAspect() const
 {
     int h = GetHeight();
     return h > 0 ? static_cast<float>(GetWidth()) / static_cast<float>(h) : 1.0f;
+}
+
+GLFWwindow* Window::GetHandle() const
+{
+    return m_Handle;
 }
 
 bool Window::IsMouseButtonDown(int button) const
