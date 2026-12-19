@@ -32,8 +32,8 @@ To build the Windows desktop client locally:
 ```powershell
 vcpkg install glfw3:x64-windows glm:x64-windows
 cmake -S client -B build/client `
-  -G "Visual Studio 17 2022" `
-  -A x64 `
+  -G "NMake Makefiles" `
+  -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build/client --config Release
 ```
