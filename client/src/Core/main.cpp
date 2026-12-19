@@ -220,7 +220,7 @@ static int RunApp()
     Gun gun;
     std::vector<Impact> impacts;
     ApiClient api("127.0.0.1", 8080);
-    api.FetchGames();
+    ApiResult startupResult = api.FetchGames();
     std::string loginUsername;
     std::string loginPassword;
     std::string signupDisplayName;
@@ -228,7 +228,8 @@ static int RunApp()
     bool signupMode = false;
     int activeTextField = 0;
     bool backspaceWasDown = false;
-    std::string authStatus = "Sign in to Klyro";
+    std::string authStatus = startupResult.ok ? "" : startupResult.message;
+    bool authStatusIsError = !startupResult.ok;
     bool key1WasDown = false;
     bool fireWasDown = false;
     bool keyRWasDown = false;
@@ -376,7 +377,7 @@ static int RunApp()
         if (authScreen && mousePressed)
         {
             const float panelWidth = std::min(460.0f, screenWidth * 0.75f);
-            const float panelHeight = signupMode ? 430.0f : 360.0f;
+            const float panelHeight = signupMode ? 430.0f : 390.0f;
             const float panelX = (screenWidth - panelWidth) * 0.5f;
             const float panelY = (screenHeight - panelHeight) * 0.5f;
             const float fieldX = panelX + 60.0f;
@@ -411,6 +412,7 @@ static int RunApp()
                             authScreen = false;
                             homeScreen = true;
                             authStatus = "Signed in";
+                            authStatusIsError = false;
                             api.FetchGames();
                         }
                     }
@@ -423,11 +425,15 @@ static int RunApp()
                         authScreen = false;
                         homeScreen = true;
                         authStatus = "Signed in";
+                        authStatusIsError = false;
                         api.FetchGames();
                     }
                 }
                 if (!result.ok)
+                {
                     authStatus = result.message;
+                    authStatusIsError = true;
+                }
             }
 
             if (mousePosition.x >= panelX + 20.0f && mousePosition.x <= panelX + panelWidth - 20.0f &&
@@ -517,6 +523,7 @@ static int RunApp()
                     homeScreen = true;
                     loginPassword.clear();
                     authStatus = "Signed out";
+                    authStatusIsError = false;
                 }
             }
 
@@ -682,7 +689,7 @@ static int RunApp()
         else if (authScreen)
         {
             const float panelWidth = std::min(460.0f, static_cast<float>(screenWidth) * 0.75f);
-            const float panelHeight = signupMode ? 430.0f : 360.0f;
+            const float panelHeight = signupMode ? 430.0f : 390.0f;
             const float panelX = (screenWidth - panelWidth) * 0.5f;
             const float panelY = (screenHeight - panelHeight) * 0.5f;
             const float fieldX = panelX + 60.0f;
@@ -729,6 +736,17 @@ static int RunApp()
                                  panelX + panelWidth * 0.5f,
                                  panelY + panelHeight - 81.0f, 16.0f,
                                  glm::vec3(1.0f));
+            if (!authStatus.empty())
+            {
+                const float statusY = panelY + 264.0f;
+                hud.Rect(fieldX, statusY, fieldWidth, 24.0f,
+                         authStatusIsError ? glm::vec3(0.28f, 0.09f, 0.09f) :
+                                             glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                hud.DrawTextCentered(authStatus, panelX + panelWidth * 0.5f,
+                                     statusY + 5.0f, 12.0f,
+                                     authStatusIsError ? glm::vec3(1.0f, 0.55f, 0.50f) :
+                                                         glm::vec3(0.78f));
+            }
             hud.DrawTextCentered(signupMode ? "Already have an account? SIGN IN" :
                                               "New to Klyro? CREATE ACCOUNT",
                                  panelX + panelWidth * 0.5f,

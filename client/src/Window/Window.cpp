@@ -97,6 +97,14 @@ glm::vec2 Window::GetMousePosition() const
 {
     double x, y;
     glfwGetCursorPos(m_Handle, &x, &y);
+    int windowWidth, windowHeight;
+    int framebufferWidth, framebufferHeight;
+    glfwGetWindowSize(m_Handle, &windowWidth, &windowHeight);
+    glfwGetFramebufferSize(m_Handle, &framebufferWidth, &framebufferHeight);
+    if (windowWidth > 0)
+        x *= static_cast<double>(framebufferWidth) / windowWidth;
+    if (windowHeight > 0)
+        y *= static_cast<double>(framebufferHeight) / windowHeight;
     return glm::vec2(static_cast<float>(x), static_cast<float>(y));
 }
 

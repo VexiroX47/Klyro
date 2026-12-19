@@ -35,10 +35,18 @@ cmake --build build/server -j
 
 ### Windows client
 
-Install CMake, Visual C++, vcpkg, GLFW, and GLM. With vcpkg as an environment-wide toolchain:
+The client uses the local account backend at `localhost:8080`; start the backend before signing in or creating an account. If using Docker Desktop, make sure the container publishes port `8080` to the host (for example, `127.0.0.1:8080->8080/tcp`). A running container without a port mapping is not reachable by the client.
+
+Check backend connectivity with:
 
 ```powershell
-vcpkg install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static
+Invoke-RestMethod http://127.0.0.1:8080/health
+```
+
+Install CMake, Visual C++, and vcpkg. With vcpkg as an environment-wide toolchain:
+
+```powershell
+vcpkg install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static cpp-httplib:x64-windows-static nlohmann-json:x64-windows-static openssl:x64-windows-static
 cmake -S client -B build/client `
   -G "NMake Makefiles" `
   -DCMAKE_BUILD_TYPE=Release `
@@ -88,14 +96,20 @@ Authorization: Bearer <token>
 
 ## Docker
 
-Build the image locally:
+Build and run the backend locally from the repository root:
 
 ```bash
-docker build -t klyro-backend .
-docker run --rm -p 8080:8080 -v klyro-data:/app/data klyro-backend
+docker build -t klyro-backend -f server/Dockerfile server
+docker run --rm -p 127.0.0.1:8080:8080 -v klyro-data:/app/data klyro-backend
 ```
 
-The image listens on port `8080` and stores SQLite data at `/app/data/klyro.sqlite`.
+To use the published image:
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 -v klyro-data:/app/data ghcr.io/klyrox101010/klyro:latest
+```
+
+Docker Desktop must show the `8080` port mapping for the container. If the container was created without one, stop it and create a new container with the mapping; Docker cannot add published ports to an existing container. The backend stores SQLite data at `/app/data/klyro.sqlite`.
 
 Published images are available from GitHub Container Registry:
 
