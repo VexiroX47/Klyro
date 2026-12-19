@@ -213,7 +213,7 @@ int main()
     Player player;
     player.position = glm::vec3(0.0f, 0.0f, 9.0f);
     player.camera.pitch = 0.0f;   // start looking straight ahead so the sun is in view
-    window.SetCursorCaptured(true);
+    window.SetCursorCaptured(false);
     glEnable(GL_DEPTH_TEST);
 
     Gun gun;
@@ -221,6 +221,9 @@ int main()
     bool key1WasDown = false;
     bool fireWasDown = false;
     bool keyRWasDown = false;
+    bool homeScreen = true;
+    bool escapeWasDown = false;
+    bool mouseWasDown = false;
     float hitFlash = 0.0f;     // > 0 while the crosshair is red after a hit
     float bobPhase = 0.0f;
 
@@ -242,42 +245,53 @@ int main()
 
         window.PollEvents();
 
-        // --- Input ---
-        if (window.IsKeyDown(GLFW_KEY_ESCAPE))
+        bool escapeDown = window.IsKeyDown(GLFW_KEY_ESCAPE);
+        if (escapeDown && !escapeWasDown && !homeScreen)
         {
-            window.Close();
+            homeScreen = true;
+            window.SetCursorCaptured(false);
         }
+        escapeWasDown = escapeDown;
+
+        glm::vec2 mousePosition = window.GetMousePosition();
+        bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
+        bool mousePressed = mouseDown && !mouseWasDown;
+        mouseWasDown = mouseDown;
 
         PlayerInput input;
-        if (window.IsKeyDown(GLFW_KEY_W)) input.move.y += 1.0f;
-        if (window.IsKeyDown(GLFW_KEY_S)) input.move.y -= 1.0f;
-        if (window.IsKeyDown(GLFW_KEY_D)) input.move.x += 1.0f;
-        if (window.IsKeyDown(GLFW_KEY_A)) input.move.x -= 1.0f;
-        input.look = window.GetMouseDelta();
-        input.jump = window.IsKeyDown(GLFW_KEY_SPACE);
-        input.sprint = window.IsKeyDown(GLFW_KEY_LEFT_SHIFT);
-
-        player.Update(input, deltaTime, colliders);
-        viewModel.Update(deltaTime, input.look);
-
-        bool keyR = window.IsKeyDown(GLFW_KEY_R);
-        if (keyR && !keyRWasDown)
+        bool fireHeld = false;
+        bool firePressed = false;
+        if (!homeScreen)
         {
-            gun.StartReload();
+            if (window.IsKeyDown(GLFW_KEY_W)) input.move.y += 1.0f;
+            if (window.IsKeyDown(GLFW_KEY_S)) input.move.y -= 1.0f;
+            if (window.IsKeyDown(GLFW_KEY_D)) input.move.x += 1.0f;
+            if (window.IsKeyDown(GLFW_KEY_A)) input.move.x -= 1.0f;
+            input.look = window.GetMouseDelta();
+            input.jump = window.IsKeyDown(GLFW_KEY_SPACE);
+            input.sprint = window.IsKeyDown(GLFW_KEY_LEFT_SHIFT);
+
+            player.Update(input, deltaTime, colliders);
+            viewModel.Update(deltaTime, input.look);
+
+            bool keyR = window.IsKeyDown(GLFW_KEY_R);
+            if (keyR && !keyRWasDown)
+            {
+                gun.StartReload();
+            }
+            keyRWasDown = keyR;
+
+            bool key1 = window.IsKeyDown(GLFW_KEY_1);
+            if (key1 && !key1WasDown)
+            {
+                gun.ToggleEquip();
+            }
+            key1WasDown = key1;
+
+            fireHeld = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
+            firePressed = fireHeld && !fireWasDown;
+            fireWasDown = fireHeld;
         }
-        keyRWasDown = keyR;
-
-
-        bool key1 = window.IsKeyDown(GLFW_KEY_1);
-        if (key1 && !key1WasDown)
-        {
-            gun.ToggleEquip();           // only on the frame the key goes down
-        }
-        key1WasDown = key1;
-
-        bool fireHeld = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
-        bool firePressed = fireHeld && !fireWasDown;
-        fireWasDown = fireHeld;
 
         hitFlash = std::max(0.0f, hitFlash - deltaTime);
 
@@ -321,6 +335,38 @@ int main()
 
         const int screenWidth = window.GetWidth();
         const int screenHeight = window.GetHeight();
+
+        const float menuWidth = std::min(420.0f, screenWidth * 0.72f);
+        const float menuButtonHeight = 54.0f;
+        const float menuStartY = screenHeight * 0.48f;
+        const float menuX = (screenWidth - menuWidth) * 0.5f;
+
+        if (homeScreen && mousePressed)
+        {
+            if (mousePosition.x >= menuX && mousePosition.x <= menuX + menuWidth)
+            {
+                if (mousePosition.y >= menuStartY &&
+                    mousePosition.y <= menuStartY + menuButtonHeight)
+                {
+                    homeScreen = false;
+                    window.SetCursorCaptured(true);
+                }
+                else if (mousePosition.y >= menuStartY + 72.0f &&
+                         mousePosition.y <= menuStartY + 72.0f + menuButtonHeight)
+                {
+                    player.position = glm::vec3(0.0f, 0.0f, 9.0f);
+                    player.velocity = glm::vec3(0.0f);
+                    impacts.clear();
+                    homeScreen = false;
+                    window.SetCursorCaptured(true);
+                }
+                else if (mousePosition.y >= menuStartY + 144.0f &&
+                         mousePosition.y <= menuStartY + 144.0f + menuButtonHeight)
+                {
+                    window.Close();
+                }
+            }
+        }
 
         // --- Pass 1: draw the world from the sun's point of view (depth only) ---
         glm::mat4 lightSpace = sunShadow.Update(player.position, sunDirection);
@@ -418,36 +464,59 @@ int main()
 
         // --- The crosshair, on top of everything ---
         hud.Begin(screenWidth, screenHeight);
-        hud.DrawCrosshair(gun.Recoil() * 8.0f, hitFlash > 0.0f);
-
-
-        // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
-        if (gun.Raised() > 0.5f)
+        if (!homeScreen)
         {
-            const float uiScale = static_cast<float>(screenHeight) / 720.0f;
-            const float margin = 36.0f * uiScale;
-            const float bigH = 46.0f * uiScale;
-            const float smallH = 24.0f * uiScale;
-            const float top = screenHeight - margin - bigH;
+            hud.DrawCrosshair(gun.Recoil() * 8.0f, hitFlash > 0.0f);
 
-            float reserveLeft = hud.DrawNumber(gun.Reserve(), screenWidth - margin, top + bigH - smallH,
-                                               smallH, glm::vec3(0.80f), 0.85f);
-            hud.Rect(reserveLeft - 16.0f * uiScale, top + 4.0f * uiScale, 3.0f * uiScale, bigH - 8.0f * uiScale,
-                     glm::vec3(1.0f), 0.55f);
-
-            glm::vec3 ammoColor = gun.Ammo() <= 3 ? glm::vec3(1.0f, 0.30f, 0.25f) : glm::vec3(1.0f, 0.90f, 0.50f);
-            hud.DrawNumber(gun.Ammo(), reserveLeft - 30.0f * uiScale, top, bigH, ammoColor,
-                           gun.IsReloading() ? 0.35f : 1.0f);
-
-            // A thin bar fills up while reloading
-            if (gun.IsReloading())
+            // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
+            if (gun.Raised() > 0.5f)
             {
-                const float barW = 150.0f * uiScale;
-                const float barH = 5.0f * uiScale;
-                const float barX = screenWidth - margin - barW;
-                const float barY = top - 14.0f * uiScale;
-                hud.Rect(barX, barY, barW, barH, glm::vec3(0.0f), 0.55f);
-                hud.Rect(barX, barY, barW * gun.ReloadProgress(), barH, glm::vec3(1.0f, 0.90f, 0.50f));
+                const float uiScale = static_cast<float>(screenHeight) / 720.0f;
+                const float margin = 36.0f * uiScale;
+                const float bigH = 46.0f * uiScale;
+                const float smallH = 24.0f * uiScale;
+                const float top = screenHeight - margin - bigH;
+
+                float reserveLeft = hud.DrawNumber(gun.Reserve(), screenWidth - margin, top + bigH - smallH,
+                                                   smallH, glm::vec3(0.80f), 0.85f);
+                hud.Rect(reserveLeft - 16.0f * uiScale, top + 4.0f * uiScale, 3.0f * uiScale, bigH - 8.0f * uiScale,
+                         glm::vec3(1.0f), 0.55f);
+
+                glm::vec3 ammoColor = gun.Ammo() <= 3 ? glm::vec3(1.0f, 0.30f, 0.25f) : glm::vec3(1.0f, 0.90f, 0.50f);
+                hud.DrawNumber(gun.Ammo(), reserveLeft - 30.0f * uiScale, top, bigH, ammoColor,
+                               gun.IsReloading() ? 0.35f : 1.0f);
+
+                if (gun.IsReloading())
+                {
+                    const float barW = 150.0f * uiScale;
+                    const float barH = 5.0f * uiScale;
+                    const float barX = screenWidth - margin - barW;
+                    const float barY = top - 14.0f * uiScale;
+                    hud.Rect(barX, barY, barW, barH, glm::vec3(0.0f), 0.55f);
+                    hud.Rect(barX, barY, barW * gun.ReloadProgress(), barH, glm::vec3(1.0f, 0.90f, 0.50f));
+                }
+            }
+        }
+        else
+        {
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                     static_cast<float>(screenHeight), glm::vec3(0.025f, 0.03f, 0.06f), 0.82f);
+            hud.DrawTextCentered("KLYRO", screenWidth * 0.5f, screenHeight * 0.23f, 74.0f,
+                                 glm::vec3(0.95f, 0.95f, 1.0f));
+
+            const float buttonY[] = { menuStartY, menuStartY + 72.0f, menuStartY + 144.0f };
+            const char* labels[] = { "CONTINUE", "NEW GAME", "QUIT" };
+            for (int i = 0; i < 3; ++i)
+            {
+                bool hovered = mousePosition.x >= menuX &&
+                               mousePosition.x <= menuX + menuWidth &&
+                               mousePosition.y >= buttonY[i] &&
+                               mousePosition.y <= buttonY[i] + menuButtonHeight;
+                hud.Rect(menuX, buttonY[i], menuWidth, menuButtonHeight,
+                         hovered ? glm::vec3(0.20f, 0.32f, 0.62f) : glm::vec3(0.10f, 0.12f, 0.18f),
+                         hovered ? 1.0f : 0.92f);
+                hud.DrawTextCentered(labels[i], screenWidth * 0.5f,
+                                     buttonY[i] + 15.0f, 24.0f, glm::vec3(1.0f));
             }
         }
 

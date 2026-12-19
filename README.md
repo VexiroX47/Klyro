@@ -14,6 +14,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Moderation reports and admin resolution
 - SQLite persistence
 - OpenGL 3D desktop client with first-person controls
+- Klyro start/homepage with Continue, New Game, and Quit actions
 - CMake builds for the backend and Windows client
 
 ## Build

@@ -20,6 +20,7 @@ public:
     bool IsMouseButtonDown(int button) const;
     glm::vec2 GetMouseDelta();
     void SetCursorCaptured(bool captured);
+    glm::vec2 GetMousePosition() const;
 
     int GetWidth() const;
     int GetHeight() const;

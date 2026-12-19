@@ -87,6 +87,13 @@ void Window::SetCursorCaptured(bool captured)
     m_FirstMouse = true;
 }
 
+glm::vec2 Window::GetMousePosition() const
+{
+    double x, y;
+    glfwGetCursorPos(m_Handle, &x, &y);
+    return glm::vec2(static_cast<float>(x), static_cast<float>(y));
+}
+
 int Window::GetWidth() const
 {
     int w, h;
