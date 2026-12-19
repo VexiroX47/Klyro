@@ -24,7 +24,6 @@ public:
     int GetWidth() const;
     int GetHeight() const;
     float GetAspect() const;
-    GLFWwindow* GetHandle() const;
 
 private:
     GLFWwindow* m_Handle = nullptr;

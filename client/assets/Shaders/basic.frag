@@ -15,7 +15,6 @@ uniform vec3 groundColor;
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform float fill;
-uniform float shadowDepthSpan;
 
 uniform vec3 color;
 uniform float specStrength;

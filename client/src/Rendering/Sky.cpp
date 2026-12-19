@@ -32,7 +32,6 @@ void Sky::Draw(const glm::mat4& view, const glm::mat4& projection,
     m_Shader.SetVec3("horizonColor", horizonColor);
     m_Shader.SetVec3("sunColor", sunColor);
     m_Shader.SetFloat("sunSize", sunSize);
-    m_Shader.SetFloat("cloudAmount", cloudAmount);
 
     glBindVertexArray(m_VAO);
     glDrawArrays(GL_TRIANGLES, 0, 3);

@@ -25,9 +25,7 @@ public:
     glm::vec3 midColor{0.56f, 0.50f, 0.73f};       // halfway up its purple
     glm::vec3 horizonColor{0.86f, 0.66f, 0.72f};   // at the horizon its pink
     glm::vec3 sunColor{1.0f, 0.84f, 0.52f};        // sun disc glow and sunlight
-
     float sunSize = 2.2f;       // the radius of the sun disc, in degrees
-    float cloudAmount = 0.65f;  // how dark the dark patches get 
 
 private:
     Shader m_Shader;

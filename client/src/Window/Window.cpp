@@ -107,11 +107,6 @@ float Window::GetAspect() const
     return h > 0 ? static_cast<float>(GetWidth()) / static_cast<float>(h) : 1.0f;
 }
 
-GLFWwindow* Window::GetHandle() const
-{
-    return m_Handle;
-}
-
 bool Window::IsMouseButtonDown(int button) const
 {
     return glfwGetMouseButton(m_Handle, button) == GLFW_PRESS;

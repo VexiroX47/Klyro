@@ -90,7 +90,7 @@ static std::string ResolveAssetDir()
 int main()
 {
     // The window must be created first (and so destroyed last)
-    Window window(1280, 720, "OurEngine");
+    Window window(1280, 720, "Klyro");
     if (!window.IsValid())
     {
         return -1;
@@ -361,7 +361,6 @@ int main()
         shader.SetFloat("fill", 0.0f);               // no extra self-lighting for the world
 
         shader.SetMat4("lightSpaceMatrix", lightSpace);
-        shader.SetFloat("shadowDepthSpan", sunShadow.DepthSpan());
         shader.SetInt("shadowMap", 3);
         sunShadow.BindTexture(3);
 

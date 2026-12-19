@@ -9,7 +9,6 @@ uniform vec3 midColor;
 uniform vec3 horizonColor;
 uniform vec3 sunColor;
 uniform float sunSize;
-uniform float cloudAmount;
 
 out vec4 FragColor;
 

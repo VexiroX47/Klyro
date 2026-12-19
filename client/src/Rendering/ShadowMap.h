@@ -23,8 +23,6 @@ public:
     void EndPass(int width, int height) const;    // go back to the screen
     void BindTexture(unsigned int unit) const;
 
-    float DepthSpan() const { return m_DepthRange * 2.0f; }
-
 private:
     unsigned int m_Fbo = 0;
     unsigned int m_Depth = 0;
