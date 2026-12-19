@@ -1,37 +1,67 @@
 #include "ApiClient.h"
 
+#define CPPHTTPLIB_OPENSSL_SUPPORT
 #include <httplib.h>
+
+#include <memory>
 
 ApiClient::ApiClient(std::string host, int port)
     : m_Host(std::move(host)), m_Port(port)
 {
+    if (m_Host.rfind("https://", 0) == 0) {
+        m_SSL = true;
+        m_Host = m_Host.substr(8);
+    } else if (m_Host.rfind("http://", 0) == 0) {
+        m_Host = m_Host.substr(7);
+    }
+    const auto slash = m_Host.find('/');
+    if (slash != std::string::npos)
+        m_Host.erase(slash);
+    const auto portSeparator = m_Host.rfind(':');
+    if (portSeparator != std::string::npos) {
+        m_Port = std::stoi(m_Host.substr(portSeparator + 1));
+        m_Host.erase(portSeparator);
+    }
 }
 
 ApiResult ApiClient::Request(const char* method, const std::string& path,
                              const nlohmann::json& body, bool authenticated)
 {
-    httplib::Client http(m_Host, m_Port);
-    http.set_connection_timeout(3);
-    http.set_read_timeout(5);
-
     httplib::Headers headers;
     headers.emplace("Content-Type", "application/json");
     if (authenticated && !m_Token.empty())
         headers.emplace("Authorization", "Bearer " + m_Token);
 
-    httplib::Result result;
     std::string payload = body.dump();
-    if (std::string(method) == "GET")
-        result = http.Get(path, headers);
-    else if (std::string(method) == "POST")
-        result = http.Post(path, headers, payload, "application/json");
-    else if (std::string(method) == "PATCH")
-        result = http.Patch(path, headers, payload, "application/json");
-    else
-        return {false, 0, "Unsupported request", nlohmann::json::object()};
+    httplib::Result result;
+    if (m_SSL) {
+        httplib::SSLClient http(m_Host, m_Port);
+        http.set_connection_timeout(3);
+        http.set_read_timeout(5);
+        if (std::string(method) == "GET")
+            result = http.Get(path, headers);
+        else if (std::string(method) == "POST")
+            result = http.Post(path, headers, payload, "application/json");
+        else if (std::string(method) == "PATCH")
+            result = http.Patch(path, headers, payload, "application/json");
+        else
+            return {false, 0, "Unsupported request", nlohmann::json::object()};
+    } else {
+        httplib::Client http(m_Host, m_Port);
+        http.set_connection_timeout(3);
+        http.set_read_timeout(5);
+        if (std::string(method) == "GET")
+            result = http.Get(path, headers);
+        else if (std::string(method) == "POST")
+            result = http.Post(path, headers, payload, "application/json");
+        else if (std::string(method) == "PATCH")
+            result = http.Patch(path, headers, payload, "application/json");
+        else
+            return {false, 0, "Unsupported request", nlohmann::json::object()};
+    }
 
     if (!result)
-        return {false, 0, "Cannot connect to localhost:8080", nlohmann::json::object()};
+        return {false, 0, "Cannot connect to the configured API", nlohmann::json::object()};
 
     ApiResult response;
     response.status = result->status;

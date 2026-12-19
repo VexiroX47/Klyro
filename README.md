@@ -86,6 +86,41 @@ Authenticated endpoints require:
 Authorization: Bearer <token>
 ```
 
+## Cloudflare Workers deployment
+
+The primary deployment is now Cloudflare Workers with D1 SQLite and R2 object storage.
+
+1. Install dependencies:
+
+```bash
+cd server/worker
+npm install
+npx wrangler login
+```
+
+2. Create the Cloudflare resources:
+
+```bash
+npx wrangler d1 create klyro-db
+npx wrangler r2 bucket create klyro-assets
+```
+
+Set the generated D1 `database_id` in `server/worker/wrangler.toml`, then configure `ASSET_BASE_URL` to the public hostname used for the R2 bucket.
+
+3. Apply the database migration and deploy:
+
+```bash
+npx wrangler d1 migrations apply klyro-db --remote
+npm run deploy
+```
+
+The desktop client can use the deployed Worker by setting `KLYRO_API_URL` before launch:
+
+```powershell
+$env:KLYRO_API_URL="https://klyro-api.your-subdomain.workers.dev"
+.\klyro-client.exe
+```
+
 ## Contributing and Community
 
 - [Contributing guide](CONTRIBUTING.md)

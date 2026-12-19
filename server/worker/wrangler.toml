@@ -1,0 +1,16 @@
+name = "klyro-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "klyro-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "ASSETS"
+bucket_name = "klyro-assets"
+
+[vars]
+ASSET_BASE_URL = "https://assets.example.com"

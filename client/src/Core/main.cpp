@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -219,7 +220,8 @@ static int RunApp()
 
     Gun gun;
     std::vector<Impact> impacts;
-    ApiClient api("127.0.0.1", 8080);
+    const char* apiUrl = std::getenv("KLYRO_API_URL");
+    ApiClient api(apiUrl ? apiUrl : "127.0.0.1", apiUrl && std::string(apiUrl).rfind("https://", 0) == 0 ? 443 : 8080);
     ApiResult startupResult = api.FetchGames();
     std::string loginUsername;
     std::string loginPassword;

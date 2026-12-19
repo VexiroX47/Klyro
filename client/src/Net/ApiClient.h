@@ -64,6 +64,7 @@ private:
 
     std::string m_Host;
     int m_Port;
+    bool m_SSL = false;
     std::string m_Token;
     KlyroUser m_CurrentUser;
     std::vector<KlyroGame> m_Games;
