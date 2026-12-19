@@ -3,6 +3,7 @@ project(KlyroClient LANGUAGES CXX C)
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_compile_definitions(NOMINMAX)
 endif()
 
 find_package(OpenGL REQUIRED)
