@@ -10,6 +10,10 @@
 !define EXEPATH "build\client\klyro-client.exe"
 !endif
 
+!ifndef ASSETDIR
+!define ASSETDIR "client\assets"
+!endif
+
 !include "MUI2.nsh"
 
 Name "Klyro"
@@ -50,7 +54,7 @@ Section "Klyro Desktop Client" SecMain
     File "${EXEPATH}"
 
     SetOutPath "$INSTDIR\assets"
-    File /r "client\assets\*.*"
+    File /r "${ASSETDIR}\*.*"
 
     SetOutPath "$INSTDIR"
     WriteUninstaller "$INSTDIR\Uninstall.exe"

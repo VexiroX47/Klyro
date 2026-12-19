@@ -61,7 +61,8 @@ jobs:
           if (-not (Test-Path -LiteralPath $destination)) {
             throw "klyro-client.exe could not be placed at $destination"
           }
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DOUTDIR=$outDir" "/DEXEPATH=$destination" "/DVERSION=1.0.0" installer/KlyroInstaller.nsi
+          $assetDir = (Resolve-Path client/assets).Path
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DOUTDIR=$outDir" "/DEXEPATH=$destination" "/DASSETDIR=$assetDir" "/DVERSION=1.0.0" installer/KlyroInstaller.nsi
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
