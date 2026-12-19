@@ -10,8 +10,6 @@ static constexpr float kCard     = 150.0f;
 static constexpr float kGap      = 12.0f;
 
 static ImVec4 Hex(int r, int g, int b) { return ImVec4(r / 255.f, g / 255.f, b / 255.f, 1.f); }
-
-// The Roblox-2022 palette: charcoal backgrounds, light-grey text
 static void ApplyTheme()
 {
     ImGuiStyle& s = ImGui::GetStyle();
@@ -40,19 +38,17 @@ void HomeScreen::Refresh()
     m_Pending = std::async(std::launch::async, [this] { return m_Api.FetchGames(); });
 }
 
-// One game card: a coloured square (placeholder for the icon), name, player count.
+
 static bool GameCard(const GameInfo& g)
 {
     ImGui::PushID(static_cast<int>(g.id));
     ImVec2 p = ImGui::GetCursorScreenPos();
     bool clicked = ImGui::InvisibleButton("card", ImVec2(kCard, kCard + 44));
     bool hovered = ImGui::IsItemHovered();
-
-    // Same game -> same colour, derived from its id
     unsigned h = static_cast<unsigned>(g.id) * 2654435761u;
     ImU32 col = IM_COL32(60 + (h & 0x7F), 60 + ((h >> 8) & 0x7F), 60 + ((h >> 16) & 0x7F), 255);
 
-    float grow = hovered ? 3.0f : 0.0f;       // hover = card swells slightly
+    float grow = hovered ? 3.0f : 0.0f;     
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(ImVec2(p.x - grow, p.y - grow),
                       ImVec2(p.x + kCard + grow, p.y + kCard + grow), col, 8.0f);
@@ -80,8 +76,6 @@ std::optional<GameInfo> HomeScreen::Draw(float width, float height)
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoSavedSettings;
     std::optional<GameInfo> picked;
-
-    // ---- Top bar ----
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(width, kTopbarH));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, Hex(25, 25, 25));
@@ -93,7 +87,6 @@ std::optional<GameInfo> HomeScreen::Draw(float width, float height)
     ImGui::End();
     ImGui::PopStyleColor();
 
-    // ---- Sidebar ----
     ImGui::SetNextWindowPos(ImVec2(0, kTopbarH));
     ImGui::SetNextWindowSize(ImVec2(kSidebarW, height - kTopbarH));
     ImGui::Begin("##sidebar", nullptr, flags);
@@ -101,7 +94,6 @@ std::optional<GameInfo> HomeScreen::Draw(float width, float height)
         ImGui::Selectable(label, std::string(label) == "Home");
     ImGui::End();
 
-    // ---- Content ----
     ImGui::SetNextWindowPos(ImVec2(kSidebarW, kTopbarH));
     ImGui::SetNextWindowSize(ImVec2(width - kSidebarW, height - kTopbarH));
     ImGui::Begin("##content", nullptr, flags);
@@ -120,7 +112,6 @@ std::optional<GameInfo> HomeScreen::Draw(float width, float height)
     else if (m_Games.empty())
         ImGui::TextDisabled("No games found (is the backend running?)");
 
-    // Wrap cards into rows, like CSS grid auto-fill
     float avail = ImGui::GetContentRegionAvail().x;
     int cols = std::max(1, static_cast<int>((avail + kGap) / (kCard + kGap)));
     for (size_t i = 0; i < m_Games.size(); ++i)
