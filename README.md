@@ -48,10 +48,10 @@ cmake --build build/client --config Release
 .\build\client\klyro-client.exe
 ```
 
-Create the Windows installer after the build:
+Create the branded Windows installer after the build:
 
 ```powershell
-cpack -G NSIS --config build/client/CPackConfig.cmake
+& "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DOUTDIR=$((Resolve-Path build/client).Path)" "/DVERSION=1.0.0" installer/KlyroInstaller.nsi
 ```
 
 The client loads assets from `client/assets`. Create that directory and add the expected `Shaders`, `Models`, and `Textures` folders when running custom assets.
