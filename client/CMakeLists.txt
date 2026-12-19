@@ -26,5 +26,10 @@ target_include_directories(klyro-client PRIVATE
     "${CGLTF_INCLUDE_DIR}"
     "${STB_INCLUDE_DIR}"
 )
-target_compile_definitions(klyro-client PRIVATE ENGINE_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_link_libraries(klyro-client PRIVATE OpenGL::GL glfw glm::glm)
+
+add_custom_command(TARGET klyro-client POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+        "$<TARGET_FILE_DIR:klyro-client>/assets"
+)

@@ -43,9 +43,16 @@ jobs:
             exit $LASTEXITCODE
           }
 
+      - name: Package client
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/client/package | Out-Null
+          Copy-Item build/client/klyro-client.exe build/client/package/
+          Copy-Item -Recurse build/client/assets build/client/package/
+
       - name: Upload client executable
         uses: actions/upload-artifact@v4
         with:
           name: klyro-windows-x64
-          path: build/client/klyro-client.exe
+          path: build/client/package
           if-no-files-found: error

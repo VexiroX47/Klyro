@@ -5,9 +5,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "Window/Window.h"
 #include "Rendering/Shader.h"
@@ -46,6 +51,39 @@ static glm::mat4 CubeMatrix(const CubeDef& c)
     return glm::scale(matrix, glm::vec3(c.size));
 }
 
+static std::string ResolveAssetDir()
+{
+    std::filesystem::path executableDir;
+#ifdef _WIN32
+    char executablePath[MAX_PATH]{};
+    DWORD length = GetModuleFileNameA(nullptr, executablePath, MAX_PATH);
+    if (length > 0)
+    {
+        executableDir = std::filesystem::path(std::string(executablePath, length)).parent_path();
+    }
+#else
+    executableDir = std::filesystem::current_path();
+#endif
+
+    const std::filesystem::path candidates[] = {
+        executableDir / "assets",
+        executableDir / "client" / "assets",
+        std::filesystem::current_path() / "assets",
+        std::filesystem::current_path() / "client" / "assets",
+    };
+
+    for (const auto& candidate : candidates)
+    {
+        if (std::filesystem::exists(candidate / "Shaders" / "basic.vert") &&
+            std::filesystem::exists(candidate / "Shaders" / "basic.frag"))
+        {
+            return candidate.string();
+        }
+    }
+
+    return {};
+}
+
 int main()
 {
     // The window must be created first (and so destroyed last)
@@ -55,7 +93,12 @@ int main()
         return -1;
     }
 
-    const std::string assetDir = ENGINE_ASSET_DIR;
+    const std::string assetDir = ResolveAssetDir();
+    if (assetDir.empty())
+    {
+        std::cerr << "Could not find the Klyro assets directory\n";
+        return -1;
+    }
 
     Shader shader(assetDir + "/Shaders/basic.vert", assetDir + "/Shaders/basic.frag");
     if (!shader.IsValid())
