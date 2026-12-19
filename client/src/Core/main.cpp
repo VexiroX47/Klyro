@@ -470,7 +470,7 @@ static int RunApp()
             glm::vec3(0.36f, 0.78f, 0.58f),
         };
 
-        if (homeScreen && mousePressed)
+        if (!authScreen && homeScreen && mousePressed)
         {
             if (mousePosition.y >= 16.0f && mousePosition.y <= 48.0f)
             {
