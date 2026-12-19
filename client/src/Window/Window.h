@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 
 struct GLFWwindow;
+GLFWwindow* GetHandle() const { return m_Handle; }
 
 class Window
 {
