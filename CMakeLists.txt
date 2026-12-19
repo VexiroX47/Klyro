@@ -36,7 +36,3 @@ add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui PUBLIC glfw)
-
-# then, on your client executable:
-# target_link_libraries(<your-client> PRIVATE imgui nlohmann_json::nlohmann_json cpp-httplib)
-# target_include_directories(<your-client> PRIVATE src)
