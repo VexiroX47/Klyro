@@ -1,0 +1,113 @@
+#include "Window.h"
+
+#include <glad/glad.h>   // must come before GLFW
+#include <GLFW/glfw3.h>
+#include <iostream>
+
+Window::Window(int width, int height, const char* title)
+{
+    if (!glfwInit())
+    {
+        std::cerr << "Failed to start GLFW\n";
+        return;
+    }
+
+    // Ask for modern openGL 3.3 and 4x anti-aliasing
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_SAMPLES, 4);
+
+    m_Handle = glfwCreateWindow(width, height, title, nullptr, nullptr);
+    if (!m_Handle)
+    {
+        std::cerr << "Failed to create window\n";
+        glfwTerminate();
+        return;
+    }
+
+    glfwMakeContextCurrent(m_Handle);
+    glfwSwapInterval(1); // vsync
+
+    // this is to load the openGL functions 
+    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
+    {
+        std::cerr << "Failed to load OpenGL functions\n";
+        glfwDestroyWindow(m_Handle);
+        m_Handle = nullptr;
+        return;
+    }
+
+    glEnable(GL_MULTISAMPLE);
+}
+
+Window::~Window()
+{
+    if (m_Handle)
+    {
+        glfwDestroyWindow(m_Handle);
+    }
+    glfwTerminate();
+}
+
+bool Window::IsValid() const { return m_Handle != nullptr; }
+bool Window::ShouldClose() const { return glfwWindowShouldClose(m_Handle); }
+void Window::Close() { glfwSetWindowShouldClose(m_Handle, GLFW_TRUE); }
+void Window::SwapBuffers() { glfwSwapBuffers(m_Handle); }
+void Window::PollEvents() { glfwPollEvents(); }
+
+bool Window::IsKeyDown(int key) const
+{
+    return glfwGetKey(m_Handle, key) == GLFW_PRESS;
+}
+
+glm::vec2 Window::GetMouseDelta()
+{
+    double x, y;
+    glfwGetCursorPos(m_Handle, &x, &y);
+
+    if (m_FirstMouse)
+    {
+        m_LastMouseX = x;
+        m_LastMouseY = y;
+        m_FirstMouse = false;
+    }
+
+    glm::vec2 delta(static_cast<float>(x - m_LastMouseX),
+                    static_cast<float>(y - m_LastMouseY));
+    m_LastMouseX = x;
+    m_LastMouseY = y;
+    return delta;
+}
+
+void Window::SetCursorCaptured(bool captured)
+{
+    glfwSetInputMode(m_Handle, GLFW_CURSOR,
+                     captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    m_FirstMouse = true;
+}
+
+int Window::GetWidth() const
+{
+    int w, h;
+    glfwGetFramebufferSize(m_Handle, &w, &h);
+    return w;
+}
+
+int Window::GetHeight() const
+{
+    int w, h;
+    glfwGetFramebufferSize(m_Handle, &w, &h);
+    return h;
+}
+
+float Window::GetAspect() const
+{
+    int h = GetHeight();
+    return h > 0 ? static_cast<float>(GetWidth()) / static_cast<float>(h) : 1.0f;
+}
+
+bool Window::IsMouseButtonDown(int button) const
+{
+    return glfwGetMouseButton(m_Handle, button) == GLFW_PRESS;
+}

@@ -1,0 +1,415 @@
+#include <glad/glad.h>
+#include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "Window/Window.h"
+#include "Rendering/Shader.h"
+#include "Rendering/Mesh.h"
+#include "Rendering/Material.h"
+#include "Rendering/Model.h"
+#include "Rendering/ShadowMap.h"
+#include "Rendering/Sky.h"
+#include "Rendering/Hud.h"
+#include "Scene/Player.h"
+#include "Scene/Gun.h"
+#include "Scene/Raycast.h"
+#include "Scene/ViewModel.h"
+
+struct CubeDef
+{
+    glm::vec3 position;   // centre of the cube's BOTTOM face
+    float size;
+    glm::vec3 color;
+    float specStrength;
+    float shininess;
+};
+
+// A mark left on a surface where a bullet hit
+struct Impact
+{
+    glm::vec3 position;
+    glm::vec3 normal;
+    float age = 0.0f;
+};
+
+// Where a cube sits in the world (used for both the shadow pass and the normal pass)
+static glm::mat4 CubeMatrix(const CubeDef& c)
+{
+    glm::mat4 matrix = glm::translate(glm::mat4(1.0f), c.position + glm::vec3(0.0f, c.size * 0.5f, 0.0f));
+    return glm::scale(matrix, glm::vec3(c.size));
+}
+
+int main()
+{
+    // The window must be created first (and so destroyed last)
+    Window window(1280, 720, "OurEngine");
+    if (!window.IsValid())
+    {
+        return -1;
+    }
+
+    const std::string assetDir = ENGINE_ASSET_DIR;
+
+    Shader shader(assetDir + "/Shaders/basic.vert", assetDir + "/Shaders/basic.frag");
+    if (!shader.IsValid())
+    {
+        return -1;
+    }
+
+    Shader shadowShader(assetDir + "/Shaders/shadow.vert", assetDir + "/Shaders/shadow.frag");
+    if (!shadowShader.IsValid())
+    {
+        return -1;
+    }
+
+    Sky sky(assetDir);
+    if (!sky.IsValid())
+    {
+        return -1;
+    }
+
+    Hud hud(assetDir);
+    if (!hud.IsValid())
+    {
+        return -1;
+    }
+
+    // 4096 x 4096 depth texture covering 100 x 100 units around the player.
+    // On a weaker graphics card, try 2048.
+    ShadowMap sunShadow(4096, 50.0f, 100.0f);
+    if (!sunShadow.IsValid())
+    {
+        return -1;
+    }
+
+    // --- Ground: our own big plane, with the asset's textures tiled over it ---
+    const float groundHalfSize = 300.0f;
+    const float groundTileSize = 6.0f;   // world units covered by one repeat of the texture
+    auto ground = Mesh::CreatePlane(groundHalfSize, groundHalfSize * 2.0f / groundTileSize);
+    auto cube = Mesh::CreateCube();
+
+    Material groundMaterial;
+    std::cout << "Loading ground textures (this can take a few seconds)...\n";
+    {
+        auto groundAsset = Model::Load(assetDir + "/Models/ground.glb", true);
+        if (groundAsset && groundAsset->GetPart(0))
+        {
+            groundMaterial = groundAsset->GetPart(0)->material;
+        }
+        else
+        {
+            groundMaterial.color = glm::vec3(0.40f, 0.55f, 0.30f);
+            groundMaterial.specStrength = 0.02f;
+            groundMaterial.shininess = 8.0f;
+            groundMaterial.checker = 1.0f;
+        }
+    }
+
+    // --- The cubes: one list used for drawing, shadows AND collision ---
+    const std::vector<CubeDef> cubes = {
+        { { 0.0f, 0.0f,  0.0f}, 2.0f, {0.85f, 0.15f, 0.15f}, 0.10f, 16.0f },  // matte red
+        { { 5.0f, 0.0f, -3.0f}, 3.0f, {0.20f, 0.35f, 0.85f}, 0.80f, 48.0f },  // glossy blue
+        { {-6.0f, 0.0f, -2.0f}, 4.0f, {0.90f, 0.90f, 0.90f}, 0.05f,  8.0f },  // chalk white
+        { { 0.0f, 2.0f,  0.0f}, 1.0f, {0.95f, 0.75f, 0.10f}, 0.60f, 32.0f },  // gold, stacked on the red cube
+        { { 0.0f, 0.0f, -14.0f}, 6.0f, {0.35f, 0.35f, 0.40f}, 0.30f, 24.0f }, // far grey block
+        { { 8.0f, 0.0f,  6.0f}, 0.7f, {0.90f, 0.55f, 0.20f}, 0.10f, 16.0f },  // step 1
+        { { 9.2f, 0.0f,  6.0f}, 1.4f, {0.90f, 0.40f, 0.20f}, 0.10f, 16.0f },  // step 2
+    };
+
+    // Everything the player can bump into (and shoot)
+    std::vector<Box> colliders;
+    for (const CubeDef& c : cubes)
+    {
+        float half = c.size * 0.5f;
+        colliders.push_back({
+            { c.position.x - half, c.position.y,          c.position.z - half },
+            { c.position.x + half, c.position.y + c.size, c.position.z + half } });
+    }
+
+    // --- A model from Assets\Models (optional) ---
+    const std::string modelFile = "model.glb";             // file name inside Assets\Models
+    const glm::vec3 modelPosition(-12.0f, 0.0f, -4.0f);    // where it stands
+    const float modelTargetHeight = 4.0f;                  // how tall it is in the world
+
+    auto model = Model::Load(assetDir + "/Models/" + modelFile);
+    glm::mat4 modelTransform(1.0f);
+    if (model)
+    {
+        glm::vec3 minPoint = model->GetMin();
+        glm::vec3 maxPoint = model->GetMax();
+        float height = std::max(maxPoint.y - minPoint.y, 0.0001f);
+        float scale = modelTargetHeight / height;
+
+        modelTransform = glm::translate(glm::mat4(1.0f), modelPosition);
+        modelTransform = glm::scale(modelTransform, glm::vec3(scale));
+        modelTransform = glm::translate(modelTransform, glm::vec3(
+            -(minPoint.x + maxPoint.x) * 0.5f,
+            -minPoint.y,
+            -(minPoint.z + maxPoint.z) * 0.5f));
+
+        // A simple solid box around the model so you can't walk through it
+        float halfW = (maxPoint.x - minPoint.x) * scale * 0.5f;
+        float halfD = (maxPoint.z - minPoint.z) * scale * 0.5f;
+        colliders.push_back({ {modelPosition.x - halfW, 0.0f, modelPosition.z - halfD},
+                              {modelPosition.x + halfW, modelTargetHeight, modelPosition.z + halfD} });
+    }
+
+    // The gun and the hands holding it (Assets\Models\gun.glb)
+    ViewModel viewModel(assetDir, "gun.glb");
+
+    Player player;
+    player.position = glm::vec3(0.0f, 0.0f, 9.0f);
+    player.camera.pitch = 0.0f;   // start looking straight ahead so the sun is in view
+    window.SetCursorCaptured(true);
+    glEnable(GL_DEPTH_TEST);
+
+    Gun gun;
+    std::vector<Impact> impacts;
+    bool key1WasDown = false;
+    bool fireWasDown = false;
+    bool keyRWasDown = false;
+    float hitFlash = 0.0f;     // > 0 while the crosshair is red after a hit
+    float bobPhase = 0.0f;
+
+    // Sky / lighting settings
+    const glm::vec3 ambientSky(0.45f, 0.45f, 0.70f);     // colour of the light coming from above
+    const glm::vec3 groundBounce(0.25f, 0.30f, 0.22f);   // colour of light bounced up from the ground
+    const float fogDensity = 0.009f;
+
+    // Direction TOWARDS the sun: in front of you and to the left, fairly low.
+    const glm::vec3 sunDirection = glm::normalize(glm::vec3(-0.45f, 0.36f, -0.82f));
+
+    double lastTime = glfwGetTime();
+
+    while (!window.ShouldClose())
+    {
+        double now = glfwGetTime();
+        float deltaTime = static_cast<float>(now - lastTime);
+        lastTime = now;
+
+        window.PollEvents();
+
+        // --- Input ---
+        if (window.IsKeyDown(GLFW_KEY_ESCAPE))
+        {
+            window.Close();
+        }
+
+        PlayerInput input;
+        if (window.IsKeyDown(GLFW_KEY_W)) input.move.y += 1.0f;
+        if (window.IsKeyDown(GLFW_KEY_S)) input.move.y -= 1.0f;
+        if (window.IsKeyDown(GLFW_KEY_D)) input.move.x += 1.0f;
+        if (window.IsKeyDown(GLFW_KEY_A)) input.move.x -= 1.0f;
+        input.look = window.GetMouseDelta();
+        input.jump = window.IsKeyDown(GLFW_KEY_SPACE);
+        input.sprint = window.IsKeyDown(GLFW_KEY_LEFT_SHIFT);
+
+        player.Update(input, deltaTime, colliders);
+        viewModel.Update(deltaTime, input.look);
+
+        bool keyR = window.IsKeyDown(GLFW_KEY_R);
+        if (keyR && !keyRWasDown)
+        {
+            gun.StartReload();
+        }
+        keyRWasDown = keyR;
+
+
+        bool key1 = window.IsKeyDown(GLFW_KEY_1);
+        if (key1 && !key1WasDown)
+        {
+            gun.ToggleEquip();           // only on the frame the key goes down
+        }
+        key1WasDown = key1;
+
+        bool fireHeld = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
+        bool firePressed = fireHeld && !fireWasDown;
+        fireWasDown = fireHeld;
+
+        hitFlash = std::max(0.0f, hitFlash - deltaTime);
+
+        if (gun.Update(deltaTime, fireHeld, firePressed))
+        {
+            // The shot: a ray from your eye, straight through the crosshair
+            RayHit hit = Raycast(player.camera.position, player.camera.Forward(), gun.range, colliders);
+            if (hit.hit)
+            {
+                impacts.push_back({ hit.point, hit.normal, 0.0f });
+                if (impacts.size() > 120)
+                {
+                    impacts.erase(impacts.begin());
+                }
+                if (hit.boxIndex >= 0)
+                {
+                    hitFlash = 0.15f;    // hit a solid object: flash the crosshair red
+                }
+            }
+
+            // A small kick of the view
+            player.camera.pitch = std::min(player.camera.pitch + 0.45f, 89.0f);
+        }
+
+        for (Impact& impact : impacts)
+        {
+            impact.age += deltaTime;
+        }
+        impacts.erase(std::remove_if(impacts.begin(), impacts.end(),
+                          [](const Impact& impact) { return impact.age > 12.0f; }),
+                      impacts.end());
+
+        // The gun and hands sway while you walk, and breathe gently when you stand still
+        glm::vec2 horizontalVelocity(player.velocity.x, player.velocity.z);
+        float walkSpeed = glm::length(horizontalVelocity);
+        bobPhase += deltaTime * walkSpeed * 1.4f;
+        float bobAmount = player.onGround ? std::min(walkSpeed / 6.0f, 1.0f) : 0.0f;
+        glm::vec3 bob(std::cos(bobPhase) * 0.006f * bobAmount,
+                      std::sin(bobPhase * 2.0f) * 0.006f * bobAmount + std::sin(static_cast<float>(now) * 1.6f) * 0.0025f,
+                      0.0f);
+
+        const int screenWidth = window.GetWidth();
+        const int screenHeight = window.GetHeight();
+
+        // --- Pass 1: draw the world from the sun's point of view (depth only) ---
+        glm::mat4 lightSpace = sunShadow.Update(player.position, sunDirection);
+
+        shadowShader.Bind();
+        shadowShader.SetMat4("lightSpaceMatrix", lightSpace);
+        sunShadow.BeginPass();
+        for (const CubeDef& c : cubes)
+        {
+            shadowShader.SetMat4("model", CubeMatrix(c));
+            cube->Draw();
+        }
+        if (model)
+        {
+            model->DrawDepth(shadowShader, modelTransform);
+        }
+        sunShadow.EndPass(screenWidth, screenHeight);
+
+        // --- Pass 2: the sky first, then the world on top ---
+        glm::mat4 view = player.camera.GetView();
+        glm::mat4 projection = player.camera.GetProjection(window.GetAspect());
+
+        glClearColor(sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        sky.Draw(view, projection, sunDirection, static_cast<float>(now));
+
+        shader.Bind();
+        shader.SetMat4("view", view);
+        shader.SetMat4("projection", projection);
+        shader.SetVec3("viewPos", player.camera.position);
+        shader.SetVec3("lightDir", sunDirection);
+        shader.SetVec3("sunColor", sky.sunColor);
+        shader.SetVec3("skyColor", ambientSky);
+        shader.SetVec3("groundColor", groundBounce);
+        shader.SetVec3("fogColor", sky.horizonColor);
+        shader.SetFloat("fogDensity", fogDensity);
+        shader.SetFloat("fill", 0.0f);               // no extra self-lighting for the world
+
+        shader.SetMat4("lightSpaceMatrix", lightSpace);
+        shader.SetFloat("shadowDepthSpan", sunShadow.DepthSpan());
+        shader.SetInt("shadowMap", 3);
+        sunShadow.BindTexture(3);
+
+        // Ground
+        groundMaterial.Apply(shader);
+        shader.SetMat4("model", glm::mat4(1.0f));
+        ground->Draw();
+
+        // Cubes
+        for (const CubeDef& c : cubes)
+        {
+            Material material;
+            material.color = c.color;
+            material.specStrength = c.specStrength;
+            material.shininess = c.shininess;
+            material.Apply(shader);
+
+            shader.SetMat4("model", CubeMatrix(c));
+            cube->Draw();
+        }
+
+        // Model
+        if (model)
+        {
+            model->Draw(shader, modelTransform);
+        }
+
+        // Bullet marks: small flat squares on the surface that was hit.
+        // They glow orange for a moment, then fade to dark scorch marks.
+        for (const Impact& impact : impacts)
+        {
+            float fresh = glm::clamp(1.0f - impact.age / 0.25f, 0.0f, 1.0f);
+
+            Material material;
+            material.color = glm::mix(glm::vec3(0.05f, 0.05f, 0.06f), glm::vec3(1.0f, 0.55f, 0.15f), fresh);
+            material.specStrength = 0.0f;
+            material.Apply(shader);
+
+            // Thin along the surface's direction, wider across it
+            glm::vec3 markSize(std::abs(impact.normal.x) > 0.5f ? 0.02f : 0.14f,
+                               std::abs(impact.normal.y) > 0.5f ? 0.02f : 0.14f,
+                               std::abs(impact.normal.z) > 0.5f ? 0.02f : 0.14f);
+
+            glm::mat4 markMatrix = glm::translate(glm::mat4(1.0f), impact.position + impact.normal * 0.012f);
+            markMatrix = glm::scale(markMatrix, markSize);
+            shader.SetMat4("model", markMatrix);
+            cube->Draw();
+        }
+
+        // The gun and the hands holding it, drawn last and on top
+        if (gun.Raised() > 0.01f)
+        {
+            viewModel.Draw(shader, view, gun, bob, *cube);
+        }
+
+        // --- The crosshair, on top of everything ---
+        hud.Begin(screenWidth, screenHeight);
+        hud.DrawCrosshair(gun.Recoil() * 8.0f, hitFlash > 0.0f);
+
+
+        // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
+        if (gun.Raised() > 0.5f)
+        {
+            const float uiScale = static_cast<float>(screenHeight) / 720.0f;
+            const float margin = 36.0f * uiScale;
+            const float bigH = 46.0f * uiScale;
+            const float smallH = 24.0f * uiScale;
+            const float top = screenHeight - margin - bigH;
+
+            float reserveLeft = hud.DrawNumber(gun.Reserve(), screenWidth - margin, top + bigH - smallH,
+                                               smallH, glm::vec3(0.80f), 0.85f);
+            hud.Rect(reserveLeft - 16.0f * uiScale, top + 4.0f * uiScale, 3.0f * uiScale, bigH - 8.0f * uiScale,
+                     glm::vec3(1.0f), 0.55f);
+
+            glm::vec3 ammoColor = gun.Ammo() <= 3 ? glm::vec3(1.0f, 0.30f, 0.25f) : glm::vec3(1.0f, 0.90f, 0.50f);
+            hud.DrawNumber(gun.Ammo(), reserveLeft - 30.0f * uiScale, top, bigH, ammoColor,
+                           gun.IsReloading() ? 0.35f : 1.0f);
+
+            // A thin bar fills up while reloading
+            if (gun.IsReloading())
+            {
+                const float barW = 150.0f * uiScale;
+                const float barH = 5.0f * uiScale;
+                const float barX = screenWidth - margin - barW;
+                const float barY = top - 14.0f * uiScale;
+                hud.Rect(barX, barY, barW, barH, glm::vec3(0.0f), 0.55f);
+                hud.Rect(barX, barY, barW * gun.ReloadProgress(), barH, glm::vec3(1.0f, 0.90f, 0.50f));
+            }
+        }
+
+        hud.End();
+
+        window.SwapBuffers();
+    }
+
+    return 0;
+}
