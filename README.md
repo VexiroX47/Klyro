@@ -90,7 +90,15 @@ Authorization: Bearer <token>
 
 The primary deployment is now Cloudflare Workers with D1 SQLite and R2 object storage.
 
-1. Install dependencies:
+In Cloudflare, deploy this as a **Worker**, not as a Pages static-site project. For Workers Builds, set the build root directory to `server/worker`, leave the build command empty, and use `npm run deploy` as the deploy command. This ensures Wrangler discovers `wrangler.toml` and the Worker entry point.
+
+If the build runs from the repository root instead, use this deploy command:
+
+```bash
+npx wrangler deploy --config server/worker/wrangler.toml
+```
+
+1. Install dependencies and authenticate (from `server/worker`):
 
 ```bash
 cd server/worker
@@ -105,7 +113,7 @@ npx wrangler d1 create klyro-db
 npx wrangler r2 bucket create klyro-assets
 ```
 
-Set the generated D1 `database_id` in `server/worker/wrangler.toml`, then configure `ASSET_BASE_URL` to the public hostname used for the R2 bucket.
+Set the generated D1 `database_id` in `wrangler.toml` (replace `REPLACE_WITH_D1_DATABASE_ID`). Configure `ASSET_BASE_URL` to the public hostname used for the R2 bucket; `assets.example.com` is only a placeholder.
 
 3. Apply the database migration and deploy:
 
