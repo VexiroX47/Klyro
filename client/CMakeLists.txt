@@ -45,6 +45,13 @@ if(MSVC)
 else()
     add_executable(klyro-client ${KLYRO_CLIENT_SOURCES})
 endif()
+set_target_properties(klyro-client PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}"
+)
 target_compile_features(klyro-client PRIVATE cxx_std_20)
 target_include_directories(klyro-client PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

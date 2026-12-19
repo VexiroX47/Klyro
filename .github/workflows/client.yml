@@ -47,6 +47,13 @@ jobs:
       - name: Build Klyro installer
         shell: pwsh
         run: |
+          $clientExecutable = Get-ChildItem build/client -Filter klyro-client.exe -Recurse |
+            Where-Object { $_.FullName -notlike "*\package\*" } |
+            Select-Object -First 1
+          if (-not $clientExecutable) {
+            throw "klyro-client.exe was not produced"
+          }
+          Copy-Item $clientExecutable.FullName build/client/klyro-client.exe -Force
           $outDir = (Resolve-Path build/client).Path
           & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DOUTDIR=$outDir" "/DVERSION=1.0.0" installer/KlyroInstaller.nsi
           if ($LASTEXITCODE -ne 0) {
