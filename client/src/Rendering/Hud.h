@@ -5,7 +5,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
+
+#define STB_TRUETYPE_IMPLEMENTATION
+#include <stb_truetype.h>
 
 #include "Shader.h"
 
@@ -15,6 +21,24 @@ public:
     explicit Hud(const std::string& assetDir)
         : m_Shader(assetDir + "/Shaders/hud.vert", assetDir + "/Shaders/hud.frag")
     {
+        std::string fontPath = assetDir + "/Fonts/Carlito.ttf";
+#ifdef _WIN32
+        if (std::filesystem::exists("C:/Windows/Fonts/calibri.ttf"))
+            fontPath = "C:/Windows/Fonts/calibri.ttf";
+#endif
+
+        std::ifstream fontFile(fontPath, std::ios::binary | std::ios::ate);
+        if (fontFile)
+        {
+            std::streamsize size = fontFile.tellg();
+            fontFile.seekg(0, std::ios::beg);
+            m_FontData.resize(static_cast<size_t>(size));
+            if (fontFile.read(reinterpret_cast<char*>(m_FontData.data()), size))
+            {
+                m_FontReady = stbtt_InitFont(&m_Font, reinterpret_cast<const unsigned char*>(m_FontData.data()), 0);
+            }
+        }
+
         // A unit square (0..1), stretched and moved by the shader for every rectangle
         const float quad[] = { 0.0f, 0.0f,  1.0f, 0.0f,  0.0f, 1.0f,  1.0f, 1.0f };
 
@@ -74,6 +98,58 @@ public:
     void DrawText(const std::string& text, float x, float y, float height,
                   const glm::vec3& color, float alpha = 1.0f) const
     {
+        if (m_FontReady)
+        {
+            float scale = stbtt_ScaleForPixelHeight(&m_Font, height);
+            int ascent = 0, descent = 0, lineGap = 0;
+            stbtt_GetFontVMetrics(&m_Font, &ascent, &descent, &lineGap);
+            float baseline = y + ascent * scale;
+            float cursor = x;
+
+            for (size_t i = 0; i < text.size(); ++i)
+            {
+                unsigned char ch = static_cast<unsigned char>(text[i]);
+                int advance = 0, leftSideBearing = 0;
+                stbtt_GetCodepointHMetrics(&m_Font, ch, &advance, &leftSideBearing);
+
+                if (i > 0)
+                {
+                    int kern = stbtt_GetCodepointKernAdvance(
+                        &m_Font,
+                        static_cast<unsigned char>(text[i - 1]),
+                        ch);
+                    cursor += kern * scale;
+                }
+
+                int width = 0, glyphHeight = 0, xOffset = 0, yOffset = 0;
+                unsigned char* bitmap = stbtt_GetCodepointBitmap(
+                    &m_Font, scale, scale, ch, &width, &glyphHeight, &xOffset, &yOffset);
+                if (bitmap)
+                {
+                    for (int row = 0; row < glyphHeight; ++row)
+                    {
+                        for (int column = 0; column < width; ++column)
+                        {
+                            unsigned char coverage = bitmap[row * width + column];
+                            if (coverage > 16)
+                            {
+                                Rect(cursor + xOffset + column,
+                                     baseline + yOffset + row,
+                                     1.0f,
+                                     1.0f,
+                                     color,
+                                     alpha * coverage / 255.0f);
+                            }
+                        }
+                    }
+                    stbtt_FreeBitmap(bitmap, nullptr);
+                }
+
+                cursor += advance * scale;
+            }
+            return;
+        }
+
         static const char* font[][7] = {
             { "01110","10001","10001","11111","10001","10001","10001" }, // A
             { "11110","10001","10001","11110","10001","10001","11110" }, // B
@@ -242,4 +318,7 @@ private:
     unsigned int m_VBO = 0;
     int m_Width = 1;
     int m_Height = 1;
+    std::vector<unsigned char> m_FontData;
+    stbtt_fontinfo m_Font{};
+    bool m_FontReady = false;
 };

@@ -19,7 +19,12 @@ list(APPEND KLYRO_CLIENT_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ThirdParty/glad/src/glad.c"
 )
 
-add_executable(klyro-client ${KLYRO_CLIENT_SOURCES})
+if(MSVC)
+    add_executable(klyro-client WIN32 ${KLYRO_CLIENT_SOURCES})
+    target_link_options(klyro-client PRIVATE /SUBSYSTEM:WINDOWS)
+else()
+    add_executable(klyro-client ${KLYRO_CLIENT_SOURCES})
+endif()
 target_compile_features(klyro-client PRIVATE cxx_std_20)
 target_include_directories(klyro-client PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

@@ -87,7 +87,7 @@ static std::string ResolveAssetDir()
     return {};
 }
 
-int main()
+static int RunApp()
 {
     // The window must be created first (and so destroyed last)
     Window window(1280, 720, "Klyro");
@@ -224,6 +224,7 @@ int main()
     bool homeScreen = true;
     bool escapeWasDown = false;
     bool mouseWasDown = false;
+    int activePage = 0;
     float hitFlash = 0.0f;     // > 0 while the crosshair is red after a hit
     float bobPhase = 0.0f;
 
@@ -372,6 +373,30 @@ int main()
 
         if (homeScreen && mousePressed)
         {
+            if (mousePosition.y >= 16.0f && mousePosition.y <= 48.0f)
+            {
+                if (mousePosition.x >= 220.0f && mousePosition.x <= 300.0f)
+                    activePage = 0;
+                else if (mousePosition.x >= 340.0f && mousePosition.x <= 470.0f)
+                    activePage = 8;
+                else if (mousePosition.x >= 500.0f && mousePosition.x <= 575.0f)
+                    activePage = 9;
+            }
+
+            const char* sidebarLabels[] = {
+                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY", "GROUPS"
+            };
+            for (int i = 0; i < 7; ++i)
+            {
+                float rowY = topbarHeight + 26.0f + i * 54.0f;
+                if (mousePosition.x >= 12.0f && mousePosition.x <= sidebarWidth - 12.0f &&
+                    mousePosition.y >= rowY - 8.0f &&
+                    mousePosition.y <= rowY + 30.0f)
+                {
+                    activePage = i == 0 ? 0 : i;
+                }
+            }
+
             if (mousePosition.x >= 12.0f && mousePosition.x <= 78.0f &&
                 mousePosition.y >= screenHeight - 58.0f &&
                 mousePosition.y <= screenHeight - 20.0f)
@@ -379,6 +404,8 @@ int main()
                 window.Close();
             }
 
+            if (activePage == 0)
+            {
             for (int i = 0; i < 8; ++i)
             {
                 int column = i % cardColumns;
@@ -396,6 +423,7 @@ int main()
                     window.SetCursorCaptured(true);
                     break;
                 }
+            }
             }
         }
 
@@ -549,6 +577,12 @@ int main()
                          glm::vec3(0.72f));
             hud.DrawText("GUEST", screenWidth - 150.0f, 24.0f, 16.0f,
                          glm::vec3(0.95f));
+            if (activePage == 0)
+                hud.Rect(220.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+            else if (activePage == 8)
+                hud.Rect(340.0f, 54.0f, 130.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+            else if (activePage == 9)
+                hud.Rect(500.0f, 54.0f, 70.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
 
             hud.Rect(0.0f, topbarHeight, sidebarWidth,
                      static_cast<float>(screenHeight) - topbarHeight,
@@ -560,11 +594,13 @@ int main()
             for (int i = 0; i < 7; ++i)
             {
                 float rowY = topbarHeight + 26.0f + i * 54.0f;
-                if (i == 0)
+                bool selected = (i == 0 && activePage == 0) ||
+                                (i > 0 && activePage == i);
+                if (selected)
                     hud.Rect(12.0f, rowY - 8.0f, sidebarWidth - 24.0f, 38.0f,
                              glm::vec3(0.12f, 0.18f, 0.31f), 1.0f);
                 hud.DrawText(sidebarLabels[i], 28.0f, rowY, 16.0f,
-                             i == 0 ? glm::vec3(0.82f, 0.90f, 1.0f) : glm::vec3(0.78f));
+                             selected ? glm::vec3(0.82f, 0.90f, 1.0f) : glm::vec3(0.78f));
             }
 
             hud.Rect(12.0f, screenHeight - 58.0f, 66.0f, 38.0f,
@@ -572,33 +608,54 @@ int main()
             hud.DrawText("QUIT", 25.0f, screenHeight - 48.0f, 16.0f,
                          glm::vec3(1.0f, 0.55f, 0.55f));
 
-            hud.DrawText("HOME", cardStartX, 92.0f, 18.0f,
-                         glm::vec3(0.90f));
-            hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
-                         glm::vec3(1.0f));
-
-            for (int i = 0; i < 8; ++i)
+            if (activePage == 0)
             {
-                int column = i % cardColumns;
-                int row = i / cardColumns;
-                float cardX = cardStartX + column * (cardWidth + cardGap);
-                float cardY = cardStartY + row * (cardHeight + cardGap);
-                bool hovered = mousePosition.x >= cardX &&
-                               mousePosition.x <= cardX + cardWidth &&
-                               mousePosition.y >= cardY &&
-                               mousePosition.y <= cardY + cardHeight;
+                hud.DrawText("HOME", cardStartX, 92.0f, 18.0f,
+                             glm::vec3(0.90f));
+                hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
+                             glm::vec3(1.0f));
 
-                hud.Rect(cardX, cardY, cardWidth, cardHeight,
+                for (int i = 0; i < 8; ++i)
+                {
+                    int column = i % cardColumns;
+                    int row = i / cardColumns;
+                    float cardX = cardStartX + column * (cardWidth + cardGap);
+                    float cardY = cardStartY + row * (cardHeight + cardGap);
+                    bool hovered = mousePosition.x >= cardX &&
+                                   mousePosition.x <= cardX + cardWidth &&
+                                   mousePosition.y >= cardY &&
+                                   mousePosition.y <= cardY + cardHeight;
+
+                    hud.Rect(cardX, cardY, cardWidth, cardHeight,
+                             glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                    hud.Rect(cardX, cardY, cardWidth, cardHeight * 0.58f,
+                             hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f);
+                    hud.Rect(cardX + 12.0f, cardY + cardHeight - 62.0f, cardWidth - 24.0f, 50.0f,
+                             glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                    hud.DrawText(gameNames[i], cardX + 20.0f, cardY + cardHeight - 48.0f,
+                                 16.0f, glm::vec3(0.95f));
+                    hud.DrawText("PLAY", cardX + 20.0f, cardY + cardHeight - 25.0f,
+                                 12.0f, hovered ? glm::vec3(0.55f, 0.75f, 1.0f) :
+                                                  glm::vec3(0.65f));
+                }
+            }
+            else
+            {
+                const char* pageTitle = "PAGE";
+                if (activePage == 1) pageTitle = "PROFILE";
+                else if (activePage == 2) pageTitle = "MESSAGES";
+                else if (activePage == 3) pageTitle = "FRIENDS";
+                else if (activePage == 4) pageTitle = "AVATAR";
+                else if (activePage == 5) pageTitle = "INVENTORY";
+                else if (activePage == 6) pageTitle = "GROUPS";
+                else if (activePage == 8) pageTitle = "MARKETPLACE";
+                else if (activePage == 9) pageTitle = "CREATE";
+
+                hud.DrawText(pageTitle, cardStartX, 92.0f, 18.0f, glm::vec3(0.90f));
+                hud.Rect(cardStartX, 132.0f, contentWidth, 230.0f,
                          glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
-                hud.Rect(cardX, cardY, cardWidth, cardHeight * 0.58f,
-                         hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f);
-                hud.Rect(cardX + 12.0f, cardY + cardHeight - 62.0f, cardWidth - 24.0f, 50.0f,
-                         glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
-                hud.DrawText(gameNames[i], cardX + 20.0f, cardY + cardHeight - 48.0f,
-                             16.0f, glm::vec3(0.95f));
-                hud.DrawText("PLAY", cardX + 20.0f, cardY + cardHeight - 25.0f,
-                             12.0f, hovered ? glm::vec3(0.55f, 0.75f, 1.0f) :
-                                              glm::vec3(0.65f));
+                hud.DrawTextCentered("COMING SOON", cardStartX + contentWidth * 0.5f,
+                                     220.0f, 32.0f, glm::vec3(0.72f));
             }
         }
 
@@ -609,3 +666,15 @@ int main()
 
     return 0;
 }
+
+#ifdef _WIN32
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
+{
+    return RunApp();
+}
+#else
+int main()
+{
+    return RunApp();
+}
+#endif
