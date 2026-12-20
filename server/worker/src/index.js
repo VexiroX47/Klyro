@@ -36,6 +36,18 @@ async function sha256(value) {
   return hex(new Uint8Array(digest));
 }
 
+async function hmacSha256(secret, value) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const digest = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
+  return hex(new Uint8Array(digest));
+}
+
 async function pbkdf2(password, salt) {
   const key = await crypto.subtle.importKey(
     "raw",
@@ -192,11 +204,16 @@ export default {
         users: "/api/v1/users",
         games: "/api/v1/games",
         assets: "/api/v1/assets",
+        assetUpload: "/api/v1/assets/:id/upload",
         friends: "/api/v1/friends",
         groups: "/api/v1/groups",
         messages: "/api/v1/messages",
         economy: "/api/v1/economy",
         moderation: "/api/v1/reports",
+        antiCheat: "/api/v1/anticheat/events",
+        antiCheatDevice: "/api/v1/anticheat/device-id",
+        antiCheatDevices: "/api/v1/admin/anticheat/devices",
+        sanctions: "/api/v1/moderation/me",
       });
     }
 
@@ -242,6 +259,18 @@ export default {
       ).bind(body.username).first();
       if (!row || !(await verifyPassword(body.password, row.password_salt, row.password_hash))) {
         return error(401, "Invalid credentials");
+      }
+      const ban = await env.DB.prepare(
+        "SELECT reason, expires_at FROM moderation_actions " +
+        "WHERE target_user_id = ? AND action = 'ban' AND revoked_at IS NULL " +
+        "AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT 1",
+      ).bind(row.id, nowIso()).first();
+      if (ban) {
+        return jsonResponse({
+          error: "Account is banned",
+          reason: ban.reason,
+          expiresAt: ban.expires_at,
+        }, 403);
       }
       const token = randomHex(32);
       const tokenHash = await sha256(token);
@@ -453,6 +482,12 @@ export default {
       if (!(await rateLimit(env, `game_visit:${auth.id}`, 60, 60))) {
         return error(429, "Too many visit requests");
       }
+      const restriction = await env.DB.prepare(
+        "SELECT 1 FROM moderation_actions WHERE target_user_id = ? " +
+        "AND action = 'game_restriction' AND revoked_at IS NULL " +
+        "AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+      ).bind(auth.id, nowIso()).first();
+      if (restriction) return error(403, "Game access is restricted");
       const id = Number(visitMatch[1]);
       const game = await env.DB.prepare("SELECT owner_id, is_private FROM games WHERE id = ?").bind(id).first();
       if (!game) return error(404, "Game not found");
@@ -519,6 +554,9 @@ export default {
     if (assetUploadMatch && method === "POST") {
       const auth = await requireAuth(request, env);
       if (!auth) return error(401, "Authentication required");
+      if (!(await rateLimit(env, `asset_upload:${auth.id}`, 20, 3600))) {
+        return error(429, "Too many asset uploads");
+      }
       if (!env.ASSETS) return error(503, "R2 asset storage is not configured");
       const id = Number(assetUploadMatch[1]);
       const asset = await env.DB.prepare("SELECT creator_id FROM assets WHERE id = ?").bind(id).first();
@@ -685,6 +723,12 @@ export default {
       const auth = await requireAuth(request, env);
       if (!auth) return error(401, "Authentication required");
       if (method === "POST") {
+        const restriction = await env.DB.prepare(
+          "SELECT 1 FROM moderation_actions WHERE target_user_id = ? " +
+          "AND action = 'chat_restriction' AND revoked_at IS NULL " +
+          "AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+        ).bind(auth.id, nowIso()).first();
+        if (restriction) return error(403, "Chat access is restricted");
         if (!(await rateLimit(env, `message:${auth.id}`, 30, 60))) {
           return error(429, "Too many messages");
         }
@@ -769,6 +813,201 @@ export default {
           reference: row.reference, createdAt: row.created_at,
         })),
       });
+    }
+
+    if (method === "GET" && path === "/api/v1/moderation/me") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      const result = await env.DB.prepare(
+        "SELECT id, action, reason, expires_at, created_at FROM moderation_actions " +
+        "WHERE target_user_id = ? AND revoked_at IS NULL " +
+        "AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC",
+      ).bind(auth.id, nowIso()).all();
+      return success({ actions: result.results.map((row) => ({
+        id: row.id, action: row.action, reason: row.reason,
+        expiresAt: row.expires_at, createdAt: row.created_at,
+      })) });
+    }
+
+    if (method === "POST" && path === "/api/v1/anticheat/events") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (!(await rateLimit(env, `anticheat_event:${auth.id}`, 20, 60))) {
+        return error(429, "Too many anti-cheat events");
+      }
+      const body = await readJson(request);
+      if (!body || !["debugger_detected", "process_integrity_failed", "client_tampering",
+        "suspicious_movement", "other"].includes(body.eventType) ||
+        !validText(body.details ?? "", 1000)) {
+        return error(400, "Invalid anti-cheat event");
+      }
+      let gameId = null;
+      if (body.gameId != null) {
+        if (!Number.isInteger(body.gameId) || body.gameId <= 0) return error(400, "Invalid gameId");
+        gameId = body.gameId;
+        const game = await env.DB.prepare("SELECT 1 FROM games WHERE id = ?").bind(gameId).first();
+        if (!game) return error(404, "Game not found");
+      }
+      const result = await env.DB.prepare(
+        "INSERT INTO anticheat_events(user_id, event_type, details, game_id, created_at) " +
+        "VALUES(?, ?, ?, ?, ?)",
+      ).bind(auth.id, body.eventType, body.details ?? "", gameId, nowIso()).run();
+      return success({ id: result.meta.last_row_id, status: "open" }, 201);
+    }
+
+    if (method === "POST" && path === "/api/v1/anticheat/device-id") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (!env.DEVICE_ID_HMAC_SECRET || env.DEVICE_ID_HMAC_SECRET.length < 32 ||
+          env.DEVICE_ID_HMAC_SECRET.length > 4096) {
+        return error(503, "Device identifier reporting is not configured");
+      }
+      if (!(await rateLimit(env, `device_report:${auth.id}`, 24, 86400))) {
+        return error(429, "Too many device identifier reports");
+      }
+      const body = await readJson(request);
+      if (!body || !validText(body.hardwareId, 256, false)) {
+        return error(400, "Invalid device identifier");
+      }
+      const deviceHash = await hmacSha256(env.DEVICE_ID_HMAC_SECRET, body.hardwareId);
+      const now = nowIso();
+      await env.DB.prepare(
+        "INSERT INTO anticheat_device_ids(user_id, device_hash, first_seen_at, last_seen_at) " +
+        "VALUES(?, ?, ?, ?) ON CONFLICT(user_id, device_hash) " +
+        "DO UPDATE SET last_seen_at = excluded.last_seen_at",
+      ).bind(auth.id, deviceHash, now, now).run();
+      return success({ status: "recorded" }, 201);
+    }
+
+    if (method === "GET" && path === "/api/v1/admin/anticheat/devices") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (auth.role !== "admin") return error(403, "Admin access required");
+      const result = await env.DB.prepare(
+        "SELECT d.id, d.user_id, u.username, d.device_hash, d.first_seen_at, d.last_seen_at " +
+        "FROM anticheat_device_ids d JOIN users u ON u.id = d.user_id " +
+        "ORDER BY d.last_seen_at DESC LIMIT 100",
+      ).all();
+      return success({ devices: result.results.map((row) => ({
+        id: row.id, userId: row.user_id, username: row.username, deviceHash: row.device_hash,
+        firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at,
+      })) });
+    }
+
+    if (method === "GET" && path === "/api/v1/admin/anticheat/events") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (auth.role !== "admin") return error(403, "Admin access required");
+      const result = await env.DB.prepare(
+        "SELECT e.id, e.user_id, u.username, e.event_type, e.details, e.game_id, " +
+        "e.status, e.reviewed_by, e.reviewed_at, e.created_at " +
+        "FROM anticheat_events e JOIN users u ON u.id = e.user_id " +
+        "ORDER BY CASE e.status WHEN 'open' THEN 0 ELSE 1 END, e.id DESC LIMIT 100",
+      ).all();
+      return success({ events: result.results.map((row) => ({
+        id: row.id, userId: row.user_id, username: row.username,
+        eventType: row.event_type, details: row.details, gameId: row.game_id,
+        status: row.status, reviewedBy: row.reviewed_by,
+        reviewedAt: row.reviewed_at, createdAt: row.created_at,
+      })) });
+    }
+
+    const anticheatReviewMatch = path.match(/^\/api\/v1\/admin\/anticheat\/events\/(\d+)\/review$/);
+    if (method === "POST" && anticheatReviewMatch) {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (auth.role !== "admin") return error(403, "Admin access required");
+      const body = await readJson(request);
+      if (!body || !["confirmed", "dismissed"].includes(body.status)) {
+        return error(400, "status must be confirmed or dismissed");
+      }
+      const eventId = Number(anticheatReviewMatch[1]);
+      const reviewedAt = nowIso();
+      const result = await env.DB.prepare(
+        "UPDATE anticheat_events SET status = ?, reviewed_by = ?, reviewed_at = ? " +
+        "WHERE id = ? AND status = 'open'",
+      ).bind(body.status, auth.id, reviewedAt, eventId).run();
+      if (!result.meta.changes) return error(404, "Open anti-cheat event not found");
+      await audit(env, auth.id, `anticheat_event_${body.status}`, "anticheat_event", eventId);
+      return success({ status: body.status, reviewedAt });
+    }
+
+    if (method === "GET" && path === "/api/v1/admin/moderation/actions") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (auth.role !== "admin") return error(403, "Admin access required");
+      const result = await env.DB.prepare(
+        "SELECT a.id, a.target_user_id, target.username AS target_username, " +
+        "a.actor_id, actor.username AS actor_username, a.action, a.reason, " +
+        "a.expires_at, a.revoked_at, a.created_at FROM moderation_actions a " +
+        "JOIN users target ON target.id = a.target_user_id " +
+        "JOIN users actor ON actor.id = a.actor_id ORDER BY a.id DESC LIMIT 100",
+      ).all();
+      return success({ actions: result.results.map((row) => ({
+        id: row.id, targetUserId: row.target_user_id, targetUsername: row.target_username,
+        actorId: row.actor_id, actorUsername: row.actor_username, action: row.action,
+        reason: row.reason, expiresAt: row.expires_at, revokedAt: row.revoked_at,
+        createdAt: row.created_at,
+      })) });
+    }
+
+    if (method === "POST" && path === "/api/v1/admin/moderation/actions") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (auth.role !== "admin") return error(403, "Admin access required");
+      const body = await readJson(request);
+      const actions = ["warning", "chat_restriction", "game_restriction", "ban"];
+      if (!body || !Number.isInteger(body.targetUserId) || body.targetUserId <= 0 ||
+          !actions.includes(body.action) || !validText(body.reason, 500, false) ||
+          (body.durationHours != null &&
+            (!Number.isInteger(body.durationHours) || body.durationHours < 1 || body.durationHours > 8760))) {
+        return error(400, "Invalid moderation action");
+      }
+      if (body.targetUserId === auth.id) return error(400, "Cannot moderate your own account");
+      const target = await env.DB.prepare("SELECT 1 FROM users WHERE id = ?")
+        .bind(body.targetUserId).first();
+      if (!target) return error(404, "User not found");
+      const createdAt = nowIso();
+      const expiresAt = body.durationHours == null
+        ? null
+        : new Date(Date.now() + body.durationHours * 60 * 60 * 1000).toISOString();
+      const insert = env.DB.prepare(
+        "INSERT INTO moderation_actions(target_user_id, actor_id, action, reason, expires_at, created_at) " +
+        "VALUES(?, ?, ?, ?, ?, ?)",
+      ).bind(body.targetUserId, auth.id, body.action, body.reason, expiresAt, createdAt);
+      let actionId;
+      if (body.action === "ban") {
+        const results = await env.DB.batch([
+          insert,
+          env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(body.targetUserId),
+          env.DB.prepare("UPDATE users SET status = 'offline' WHERE id = ?").bind(body.targetUserId),
+        ]);
+        actionId = results[0].meta.last_row_id;
+      } else {
+        const result = await insert.run();
+        actionId = result.meta.last_row_id;
+      }
+      await audit(env, auth.id, `moderation_${body.action}`, "user", body.targetUserId, body.reason);
+      return success({
+        id: actionId, targetUserId: body.targetUserId, action: body.action,
+        reason: body.reason, expiresAt, createdAt,
+      }, 201);
+    }
+
+    const revokeActionMatch = path.match(/^\/api\/v1\/admin\/moderation\/actions\/(\d+)\/revoke$/);
+    if (method === "POST" && revokeActionMatch) {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (auth.role !== "admin") return error(403, "Admin access required");
+      const actionId = Number(revokeActionMatch[1]);
+      const revokedAt = nowIso();
+      const result = await env.DB.prepare(
+        "UPDATE moderation_actions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL " +
+        "AND (expires_at IS NULL OR expires_at > ?)",
+      ).bind(revokedAt, actionId, revokedAt).run();
+      if (!result.meta.changes) return error(404, "Active moderation action not found");
+      await audit(env, auth.id, "revoke_moderation_action", "moderation_action", actionId);
+      return success({ status: "revoked", revokedAt });
     }
 
     if (method === "POST" && path === "/api/v1/reports") {

@@ -1,4 +1,5 @@
 #include "Scene/Player.h"
+#include "Scene/Raycast.h"
 
 #include <algorithm>
 
@@ -63,7 +64,14 @@ void Player::Update(const PlayerInput& input, float deltaTime, const std::vector
     // Forward() is the direction the camera looks; subtracting it places the camera behind.
     camera.UpdateZoom(deltaTime);
     const glm::vec3 focus = position + glm::vec3(0.0f, eyeHeight * 0.90f, 0.0f);
-    camera.position = focus - camera.Forward() * camera.CurrentZoomDistance();
+    constexpr float cameraRadius = 0.2f;
+    const glm::vec3 cameraDirection = -camera.Forward();
+    const RayHit obstruction = Raycast(
+        focus, cameraDirection, camera.CurrentZoomDistance(), colliders, cameraRadius);
+    const float cameraDistance = obstruction.hit
+        ? std::max(0.05f, obstruction.distance - 0.1f)
+        : camera.CurrentZoomDistance();
+    camera.position = focus + cameraDirection * cameraDistance;
 }
 
 void Player::MoveAxis(int axis, float amount, const std::vector<Box>& colliders)

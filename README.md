@@ -12,6 +12,8 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Groups and membership
 - Direct/group chat messages
 - Moderation reports and admin resolution
+- Admin-reviewed anti-cheat event reports with auditable warnings, chat/game restrictions, and bans
+- Worker-compatible local C++ and Cloudflare Worker REST APIs
 - SQLite persistence
 - OpenGL 3D desktop client with first-person controls
 - Roblox-style Klyro homepage with navigation, sidebar, recommended game cards, and click-to-launch games
@@ -32,8 +34,13 @@ Requires CMake, a C++20 compiler, SQLite3, OpenSSL, cpp-httplib, and nlohmann-js
 ```bash
 cmake -S server -B build/server -DCMAKE_BUILD_TYPE=Release
 cmake --build build/server -j
-./build/server/klyro-backend --host 0.0.0.0 --port 8080 --database data/klyro.sqlite
+./build/server/klyro-backend --host 0.0.0.0 --port 8080 \
+  --database data/klyro.sqlite --asset-directory data/assets
 ```
+
+For device-ID reports, configure `DEVICE_ID_HMAC_SECRET` with a private random
+value of 32-4096 characters. The client sends identifiers only over HTTPS, so
+local testing of this feature requires running the backend with TLS.
 
 ### Windows client
 
@@ -43,6 +50,10 @@ The client uses the deployed API at `https://klyro.whisk918.workers.dev` by defa
 $env:KLYRO_API_URL="http://127.0.0.1:8080"
 .\build\client\klyro-client.exe
 ```
+
+64-bit MSVC builds include the bundled UltimateAntiCheat library. Other
+client toolchains omit it. Windows build output includes the UAC source, license,
+and bundled detection lists alongside the executable.
 
 Install CMake, Visual C++, and vcpkg. With vcpkg as an environment-wide toolchain:
 
@@ -73,15 +84,71 @@ The client loads assets from `client/assets`. Create that directory and add the 
 | Area | Methods |
 |---|---|
 | Health/docs | `GET /health`, `GET /api/v1` |
-| Authentication | `POST /api/v1/auth/signup`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout` |
-| Users | `GET/PATCH /api/v1/users/:id`, `GET /api/v1/users/me` |
+| Authentication | `POST /api/v1/auth/signup`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/logout-all`, `POST /api/v1/auth/change-password` |
+| Users | `GET /api/v1/users`, `GET/PATCH /api/v1/users/:id`, `GET /api/v1/users/me` |
 | Games | `GET/POST /api/v1/games`, `GET/DELETE /api/v1/games/:id`, `POST /api/v1/games/:id/visit` |
-| Assets | `GET/POST /api/v1/assets`, `POST /api/v1/assets/:id/purchase` |
+| Assets | `GET/POST /api/v1/assets`, `POST /api/v1/assets/:id/upload`, `POST /api/v1/assets/:id/purchase`, `GET /assets/:key` |
 | Friends | `GET /api/v1/friends`, `GET /api/v1/friends/requests`, `POST /api/v1/friends/:id`, `POST /api/v1/friends/:id/accept` |
 | Groups | `GET/POST /api/v1/groups`, `POST /api/v1/groups/:id/join` |
 | Messages | `GET/POST /api/v1/messages` |
 | Economy | `GET /api/v1/economy` |
 | Moderation | `POST /api/v1/reports`, `GET /api/v1/admin/reports`, `POST /api/v1/admin/reports/resolve` |
+| Anti-cheat | `POST /api/v1/anticheat/events`, `POST /api/v1/anticheat/device-id`, `GET /api/v1/admin/anticheat/events`, `GET /api/v1/admin/anticheat/devices`, `POST /api/v1/admin/anticheat/events/:id/review` |
+| Sanctions | `GET /api/v1/moderation/me`, `GET/POST /api/v1/admin/moderation/actions`, `POST /api/v1/admin/moderation/actions/:id/revoke` |
+
+Anti-cheat event reports are client-submitted and treated as untrusted evidence; they do not
+automatically sanction accounts. Admins can review or dismiss reports, then issue warnings,
+chat restrictions, game-visit restrictions, or bans. Sanctions can be permanent or set with
+`durationHours` (1-8760). Active bans revoke sessions and prevent login; chat/game restrictions
+are enforced by their corresponding API endpoints.
+
+The current desktop game simulates movement locally and has no authoritative multiplayer
+simulation. These endpoints therefore provide moderation workflows, not server-verified
+movement-cheat detection. The Windows client submits only generic UAC detection codes;
+process names, PIDs, addresses, and evidence strings are not sent. The UAC TCP service,
+runtime downloads, kernel driver, and administrator requirement remain disabled.
+
+At protected-game launch, the client asks whether to report an optional device identifier.
+UAC's identifier consists of the Windows account name and a system-volume serial number.
+Only after explicit opt-in is the value sent to the configured API, and the client requires
+HTTPS for this request. The server HMACs it with `DEVICE_ID_HMAC_SECRET` and persists only
+the keyed hash; admins can view hashes at `GET /api/v1/admin/anticheat/devices`. Declining
+still allows detection reports and does not block the game. The choice is kept only until
+the client exits.
+
+UAC's runtime prevention techniques activate on the first protected-game launch and
+remain in effect until the client exits because the upstream changes cannot be safely
+reversed; detection monitoring also remains active until exit. The upstream TLS
+callback's thread-start patch remains disabled because it runs before game launch and
+relies on an undocumented Windows stack offset.
+
+The local C++ backend and Cloudflare Worker expose the same API routes and JSON contracts.
+Their session table and new password hashes are compatible; the local backend migrates its
+older session table on startup. Local asset uploads are stored under `data/assets` by
+default; configure `--asset-directory` and `--asset-base-url` when deploying elsewhere.
+
+UltimateAntiCheat by AlSch092 is included under AGPL-3.0 at the pinned revision documented
+in [its integration notes](client/ThirdParty/UltimateAntiCheat/KLYRO_INTEGRATION.md).
+The upstream source and license are retained in the client tree and included in Windows
+build output. Preserve its attribution and license when redistributing; Klyro-specific
+client source is available in this repository.
+
+Anti-cheat event request:
+
+```json
+{
+  "eventType": "suspicious_movement",
+  "details": "Optional client-provided context",
+  "gameId": 12
+}
+```
+
+Admin sanctions use `POST /api/v1/admin/moderation/actions` with `targetUserId`, `action`
+(`warning`, `chat_restriction`, `game_restriction`, or `ban`), and a required `reason`.
+`durationHours` is optional; omit it or set it to `null` for a permanent action.
+Review an event with `POST /api/v1/admin/anticheat/events/:id/review` and
+`{"status":"confirmed"}` or `{"status":"dismissed"}`. Revoke a sanction with
+`POST /api/v1/admin/moderation/actions/:id/revoke`.
 
 Authenticated endpoints require:
 
@@ -111,14 +178,18 @@ npm install
 npx wrangler login
 ```
 
-2. Create the Cloudflare resources:
+2. Create the Cloudflare resources and configure a private HMAC key:
 
 ```bash
 npx wrangler d1 create klyro-db
 npx wrangler r2 bucket create klyro-assets
+npx wrangler secret put DEVICE_ID_HMAC_SECRET
 ```
 
 Set the generated D1 `database_id` in `wrangler.toml` (replace `REPLACE_WITH_D1_DATABASE_ID`). Configure `ASSET_BASE_URL` to the public hostname used for the R2 bucket; `assets.example.com` is only a placeholder.
+When prompted, enter a random secret between 32 and 4096 characters. Never put this value in
+`wrangler.toml` or source control. Configure the same secret in the local backend's
+`DEVICE_ID_HMAC_SECRET` environment variable when testing identifier reports locally.
 
 3. Apply the database migration and deploy:
 

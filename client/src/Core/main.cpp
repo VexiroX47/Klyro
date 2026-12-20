@@ -34,6 +34,7 @@
 #include "Scene/ViewModel.h"
 #include "Net/ApiClient.h"
 #include "Core/AuthSessionStore.h"
+#include "Core/UltimateAntiCheatRuntime.h"
 
 struct CubeDef
 {
@@ -229,6 +230,7 @@ static int RunApp()
         ? configuredApiUrl
         : "https://klyro.whisk918.workers.dev";
     ApiClient api(apiUrl, apiUrl.rfind("https://", 0) == 0 ? 443 : 8080);
+    klyro::UltimateAntiCheatRuntime antiCheat(api);
     ApiResult startupResult = api.FetchGames();
     std::string loginUsername;
     std::string loginPassword;
@@ -311,6 +313,7 @@ static int RunApp()
     nlohmann::json pageInventory = nlohmann::json::array();
     nlohmann::json pageAssets = nlohmann::json::array();
     nlohmann::json pageGroups = nlohmann::json::array();
+    nlohmann::json pageModerationActions = nlohmann::json::array();
     std::string messageInput;
     std::string friendSearch;
     std::string groupNameInput;
@@ -336,6 +339,47 @@ static int RunApp()
     const size_t chatMaxInput = 80;
     const size_t chatLineChars = 40;    // characters per chat line before wrapping
     const int chatVisibleLines = 8;
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+    bool showDeviceConsent = false;
+    bool deviceConsentDecided = false;
+    bool reportDeviceIdentifier = false;
+    long long pendingGameId = 0;
+#endif
+
+    auto launchGame = [&](long long gameId, bool includeDeviceIdentifier)
+    {
+        if (gameId > 0)
+        {
+            ApiResult visitResult = api.VisitGame(gameId);
+            if (!visitResult.ok)
+            {
+                pageStatus = visitResult.message;
+                pageStatusIsError = true;
+                return false;
+            }
+        }
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+        std::string antiCheatStartError;
+        if (!antiCheat.Start(gameId, includeDeviceIdentifier, antiCheatStartError))
+        {
+            pageStatus = "Anti-cheat could not start: " + antiCheatStartError;
+            pageStatusIsError = true;
+            return false;
+        }
+#else
+        (void)includeDeviceIdentifier;
+#endif
+        player.position = glm::vec3(0.0f, 0.0f, 9.0f);
+        player.velocity = glm::vec3(0.0f);
+        player.camera.pitch = 0.0f;
+        impacts.clear();
+        pageStatus.clear();
+        homeScreen = false;
+        menuOpen = false;
+        chatOpen = false;
+        fireSuppress = true;
+        return true;
+    };
 
     auto readPageList = [&](const ApiResult& result, nlohmann::json& target,
                             const char* key)
@@ -361,7 +405,18 @@ static int RunApp()
     {
         pageStatus.clear();
         pageStatusIsError = false;
-        if (activePage == 2)
+        if (activePage == 1)
+        {
+            ApiResult userResult = api.FetchMe();
+            if (!userResult.ok)
+            {
+                pageStatus = userResult.message;
+                pageStatusIsError = true;
+                return;
+            }
+            readPageList(api.FetchModerationActions(), pageModerationActions, "actions");
+        }
+        else if (activePage == 2)
         {
             readPageList(api.FetchFriends(), pageFriends, "friends");
             readPageList(api.FetchMessages(selectedMessageFriend == 0 ? "global" : "direct"),
@@ -402,6 +457,28 @@ static int RunApp()
 
     while (!window.ShouldClose())
     {
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+        if (homeScreen && antiCheat.IsRunning())
+            antiCheat.SetGameId(0);
+
+        const std::string antiCheatError = antiCheat.TakeError();
+        if (!antiCheatError.empty())
+        {
+            const std::string message = "Anti-cheat report failed: " + antiCheatError;
+            if (homeScreen)
+            {
+                pageStatus = message;
+                pageStatusIsError = true;
+            }
+            else
+            {
+                chatLog.push_back(message);
+                if (chatLog.size() > 100)
+                    chatLog.erase(chatLog.begin());
+                chatShowTimer = 8.0f;
+            }
+        }
+#endif
         double now = glfwGetTime();
         float deltaTime = static_cast<float>(now - lastTime);
         lastTime = now;
@@ -784,6 +861,8 @@ static int RunApp()
                 mousePosition.y >= panelY + panelHeight - 42.0f &&
                 mousePosition.y <= panelY + panelHeight - 18.0f)
                 signupMode = !signupMode;
+
+            mousePressed = false;
         }
 
         const float topbarHeight = 64.0f;
@@ -820,6 +899,40 @@ static int RunApp()
             glm::vec3(0.36f, 0.78f, 0.58f),
         };
 
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+        if (showDeviceConsent && mousePressed)
+        {
+            const float panelWidth = std::min(660.0f, screenWidth * 0.88f);
+            const float panelHeight = 252.0f;
+            const float panelX = (screenWidth - panelWidth) * 0.5f;
+            const float panelY = (screenHeight - panelHeight) * 0.5f;
+            const float buttonY = panelY + 190.0f;
+            const float buttonWidth = (panelWidth - 56.0f) * 0.5f;
+            const float leftButtonX = panelX + 16.0f;
+            const float rightButtonX = leftButtonX + buttonWidth + 24.0f;
+
+            if (mousePosition.x >= leftButtonX &&
+                mousePosition.x <= leftButtonX + buttonWidth &&
+                mousePosition.y >= buttonY && mousePosition.y <= buttonY + 40.0f)
+            {
+                deviceConsentDecided = true;
+                reportDeviceIdentifier = true;
+                showDeviceConsent = false;
+                launchGame(pendingGameId, reportDeviceIdentifier);
+            }
+            else if (mousePosition.x >= rightButtonX &&
+                     mousePosition.x <= rightButtonX + buttonWidth &&
+                     mousePosition.y >= buttonY && mousePosition.y <= buttonY + 40.0f)
+            {
+                deviceConsentDecided = true;
+                reportDeviceIdentifier = false;
+                showDeviceConsent = false;
+                launchGame(pendingGameId, reportDeviceIdentifier);
+            }
+            mousePressed = false;
+        }
+#endif
+
         if (!authScreen && homeScreen && mousePressed)
         {
             if (mousePosition.y >= 16.0f && mousePosition.y <= 48.0f)
@@ -827,6 +940,7 @@ static int RunApp()
                 if (mousePosition.x >= 220.0f && mousePosition.x <= 300.0f)
                 {
                     activePage = 0;
+                    pageStatus.clear();
                     pageTextField = -1;
                 }
                 else if (mousePosition.x >= 340.0f && mousePosition.x <= 470.0f)
@@ -856,8 +970,7 @@ static int RunApp()
                     activePage = i == 0 ? 0 : i;
                     pageTextField = -1;
                     if (i == 5) marketplaceSelected = false;
-                    if (i == 1) api.FetchMe();
-                    else refreshPage();
+                    refreshPage();
                 }
             }
 
@@ -1144,6 +1257,12 @@ static int RunApp()
                     authScreen = true;
                     homeScreen = true;
                     loginPassword.clear();
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+                    showDeviceConsent = false;
+                    deviceConsentDecided = false;
+                    reportDeviceIdentifier = false;
+                    pendingGameId = 0;
+#endif
                     authStatus = !tokenRemoved ? "Could not remove saved sign-in" :
                         logoutResult.ok ? "Signed out" : "Signed out on this device";
                     authStatusIsError = !tokenRemoved || !logoutResult.ok;
@@ -1168,14 +1287,26 @@ static int RunApp()
                 if (mousePosition.x >= cardX && mousePosition.x <= cardX + cardWidth &&
                     mousePosition.y >= cardY && mousePosition.y <= cardY + cardHeight)
                 {
-                    player.position = glm::vec3(0.0f, 0.0f, 9.0f);
-                    player.velocity = glm::vec3(0.0f);
-                    player.camera.pitch = 0.0f;
-                    impacts.clear();
-                    homeScreen = false;
-                    menuOpen = false;
-                    chatOpen = false;
-                    fireSuppress = true;   // the click that launched the game must not fire a shot
+                    long long launchedGameId = 0;
+                    if (i < static_cast<int>(api.Games().size()))
+                        launchedGameId = api.Games()[i].id;
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+                    if (!deviceConsentDecided)
+                    {
+                        pendingGameId = launchedGameId;
+                        showDeviceConsent = true;
+                        mousePressed = false;
+                        break;
+                    }
+#endif
+                    launchGame(launchedGameId,
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+                               reportDeviceIdentifier
+#else
+                               false
+#endif
+                    );
+                    mousePressed = false;
                     break;                 // (the mouse is captured at the top of the next frame)
                 }
             }
@@ -1549,6 +1680,10 @@ static int RunApp()
             {
                 hud.DrawText("HOME", cardStartX, 92.0f, 18.0f,
                              glm::vec3(0.90f));
+                if (!pageStatus.empty())
+                    hud.DrawText(pageStatus, cardStartX, 112.0f, 12.0f,
+                                 pageStatusIsError ? glm::vec3(1.0f, 0.48f, 0.42f) :
+                                                     glm::vec3(0.50f, 0.85f, 0.60f));
                 hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
                              glm::vec3(1.0f));
 
@@ -1595,9 +1730,10 @@ static int RunApp()
 
                 hud.DrawText(pageTitle, cardStartX, 92.0f, 18.0f, glm::vec3(0.90f));
                 const bool featurePage = activePage >= 2 && activePage <= 6;
-                const float pageCardHeight = featurePage
-                    ? std::max(230.0f, static_cast<float>(screenHeight) - 206.0f)
-                    : 230.0f;
+                const float pageCardHeight = activePage == 1
+                    ? 300.0f
+                    : featurePage ? std::max(230.0f, static_cast<float>(screenHeight) - 206.0f)
+                                  : 230.0f;
                 hud.Rect(cardStartX, 132.0f, contentWidth, pageCardHeight,
                          glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
                 if (activePage == 1)
@@ -1611,6 +1747,47 @@ static int RunApp()
                                  glm::vec3(0.55f, 0.70f, 1.0f));
                     hud.DrawText(user.displayName.empty() ? "GUEST" : user.displayName,
                                  cardStartX + 30.0f, 260.0f, 22.0f, glm::vec3(1.0f));
+                    hud.DrawText("ACTIVE ACCOUNT ACTIONS", cardStartX + 30.0f, 294.0f, 14.0f,
+                                 glm::vec3(0.94f, 0.68f, 0.28f));
+                    if (!pageStatus.empty())
+                    {
+                        hud.DrawText(pageStatus, cardStartX + 30.0f, 318.0f, 12.0f,
+                                     pageStatusIsError ? glm::vec3(1.0f, 0.48f, 0.42f) :
+                                                         glm::vec3(0.50f, 0.85f, 0.60f));
+                    }
+                    else if (pageModerationActions.empty())
+                    {
+                        hud.DrawText("No active warnings or restrictions",
+                                     cardStartX + 30.0f, 318.0f, 13.0f, glm::vec3(0.72f));
+                    }
+                    else
+                    {
+                        float actionY = 318.0f;
+                        size_t displayedActions = 0;
+                        for (const auto& action : pageModerationActions)
+                        {
+                            if (!action.is_object())
+                                continue;
+                            if (displayedActions == 2)
+                                break;
+                            const std::string name = action.value("action", "moderation");
+                            const std::string reason = action.value("reason", "");
+                            const std::string summary = name + ": " +
+                                (reason.size() > 60 ? reason.substr(0, 57) + "..." : reason);
+                            hud.DrawText(summary, cardStartX + 30.0f, actionY, 12.0f,
+                                         glm::vec3(1.0f, 0.72f, 0.52f));
+                            actionY += 20.0f;
+                            ++displayedActions;
+                        }
+                    }
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+                    hud.DrawText("UltimateAntiCheat by AlSch092; AGPL-3.0; no warranty.",
+                                 cardStartX + 30.0f, 374.0f, 12.0f, glm::vec3(0.70f));
+                    hud.DrawText("License: assets/Legal/UltimateAntiCheat-LICENSE.txt",
+                                 cardStartX + 30.0f, 392.0f, 12.0f, glm::vec3(0.70f));
+                    hud.DrawText("Source: source/UltimateAntiCheat; Klyro source: github.com/klyrox101010/klyro",
+                                 cardStartX + 30.0f, 410.0f, 12.0f, glm::vec3(0.70f));
+#endif
                     hud.Rect(cardStartX + 30.0f, screenHeight - 92.0f, 180.0f, 40.0f,
                              glm::vec3(0.55f, 0.20f, 0.20f), 1.0f);
                     hud.DrawTextCentered("LOG OUT", cardStartX + 120.0f,
@@ -1917,6 +2094,49 @@ static int RunApp()
                 }
             }
         }
+
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+        if (showDeviceConsent)
+        {
+            const float panelWidth = std::min(660.0f, screenWidth * 0.88f);
+            const float panelHeight = 252.0f;
+            const float panelX = (screenWidth - panelWidth) * 0.5f;
+            const float panelY = (screenHeight - panelHeight) * 0.5f;
+            const float buttonY = panelY + 190.0f;
+            const float buttonWidth = (panelWidth - 56.0f) * 0.5f;
+            const float leftButtonX = panelX + 16.0f;
+            const float rightButtonX = leftButtonX + buttonWidth + 24.0f;
+
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                     static_cast<float>(screenHeight), glm::vec3(0.0f), 0.72f);
+            hud.Rect(panelX, panelY, panelWidth, panelHeight,
+                     glm::vec3(0.10f, 0.13f, 0.19f), 1.0f);
+            hud.DrawText("OPTIONAL DEVICE IDENTIFIER REPORTING",
+                         panelX + 24.0f, panelY + 24.0f, 19.0f,
+                         glm::vec3(0.78f, 0.86f, 1.0f));
+            hud.DrawText("UAC's device ID includes your Windows account name and",
+                         panelX + 24.0f, panelY + 68.0f, 13.0f, glm::vec3(0.88f));
+            hud.DrawText("system volume serial. If allowed, it is sent to your configured API.",
+                         panelX + 24.0f, panelY + 91.0f, 13.0f, glm::vec3(0.88f));
+            hud.DrawText("The database stores only a keyed hash, not the raw identifier.",
+                         panelX + 24.0f, panelY + 114.0f, 13.0f, glm::vec3(0.88f));
+            hud.DrawText("Declining still allows generic anti-cheat event reports.",
+                         panelX + 24.0f, panelY + 137.0f, 13.0f, glm::vec3(0.88f));
+            hud.DrawText("Reporting requires HTTPS; declining does not block the game.",
+                         panelX + 24.0f, panelY + 160.0f, 13.0f, glm::vec3(0.88f));
+
+            hud.Rect(leftButtonX, buttonY, buttonWidth, 40.0f,
+                     glm::vec3(0.22f, 0.40f, 0.72f), 1.0f);
+            hud.DrawTextCentered("ALLOW THIS SESSION",
+                                 leftButtonX + buttonWidth * 0.5f,
+                                 buttonY + 12.0f, 13.0f, glm::vec3(1.0f));
+            hud.Rect(rightButtonX, buttonY, buttonWidth, 40.0f,
+                     glm::vec3(0.20f, 0.23f, 0.29f), 1.0f);
+            hud.DrawTextCentered("CONTINUE WITHOUT IT",
+                                 rightButtonX + buttonWidth * 0.5f,
+                                 buttonY + 12.0f, 13.0f, glm::vec3(1.0f));
+        }
+#endif
 
         hud.End();
 

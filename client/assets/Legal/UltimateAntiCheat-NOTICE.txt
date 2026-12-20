@@ -1,0 +1,14 @@
+UltimateAntiCheat is included from AlSch092's project at
+https://github.com/AlSch092/UltimateAntiCheat
+Upstream revision: 9f27a8a2cdf7f66e534f8070a491c093be1ddf68
+
+The UltimateAntiCheat component is licensed under GNU AGPL version 3. Its
+license is included in this directory and its source is provided in
+source/UltimateAntiCheat. Klyro-specific integration changes and corresponding
+client source are available at https://github.com/klyrox101010/klyro.
+The component is provided without warranty.
+
+Klyro uses detection-only integration: the upstream server protocol, device
+identifier fields, remote list downloads, kernel driver, and invasive system
+prevention hooks are disabled. The client sends generic detection codes to
+Klyro for admin review.

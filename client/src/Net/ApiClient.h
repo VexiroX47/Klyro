@@ -45,6 +45,7 @@ public:
     ApiResult Logout();
     ApiResult FetchMe();
     ApiResult FetchGames();
+    ApiResult VisitGame(long long gameId);
     ApiResult FetchInventory();
     ApiResult FetchAssets();
     ApiResult PurchaseAsset(long long assetId);
@@ -59,6 +60,10 @@ public:
     ApiResult FetchMessages(const std::string& channel = "global");
     ApiResult SendChatMessage(const std::string& body, const std::string& channel = "global",
                               long long recipientId = 0);
+    ApiResult ReportAntiCheatEvent(const std::string& eventType, const std::string& details,
+                                   long long gameId = 0);
+    ApiResult ReportAntiCheatDevice(const std::string& hardwareId);
+    ApiResult FetchModerationActions();
     ApiResult FetchEconomy();
     ApiResult UpdateProfile(const std::string& displayName, const std::string& bio);
     ApiResult UpdateAvatarColor(const std::string& color);

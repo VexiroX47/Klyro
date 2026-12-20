@@ -2,8 +2,10 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
+#include <openssl/evp.h>
 #include <openssl/sha.h>
 #include <openssl/rand.h>
+#include <openssl/hmac.h>
 #include <openssl/kdf.h>
 #include <openssl/crypto.h>
 
@@ -15,6 +17,7 @@
 #include <deque>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -35,14 +38,24 @@ namespace {
 std::mutex database_mutex;
 sqlite3* db = nullptr;
 
-std::string now_iso() {
-    const auto now = std::chrono::system_clock::now();
-    const auto time = std::chrono::system_clock::to_time_t(now);
+std::string iso_time(std::chrono::system_clock::time_point value) {
+    const auto whole_seconds =
+        std::chrono::duration_cast<std::chrono::seconds>(value.time_since_epoch());
+    const auto milliseconds =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            value.time_since_epoch() - whole_seconds);
+    const auto time = std::chrono::system_clock::to_time_t(
+        std::chrono::system_clock::time_point(whole_seconds));
     std::tm tm{};
     gmtime_r(&time, &tm);
     std::ostringstream out;
-    out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
+    out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%S") << '.'
+        << std::setw(3) << std::setfill('0') << milliseconds.count() << 'Z';
     return out.str();
+}
+
+std::string now_iso() {
+    return iso_time(std::chrono::system_clock::now());
 }
 
 std::string hex(const unsigned char* data, size_t size) {
@@ -83,7 +96,33 @@ std::string scrypt_hash(const std::string& password, const std::string& salt) {
     return "scrypt$16384$8$1$" + salt + "$" + hex(digest, sizeof(digest));
 }
 
+std::string pbkdf2_hash(const std::string& password, const std::string& salt) {
+    unsigned char digest[32];
+    if (PKCS5_PBKDF2_HMAC(password.data(), static_cast<int>(password.size()),
+                          reinterpret_cast<const unsigned char*>(salt.data()),
+                          static_cast<int>(salt.size()), 100000, EVP_sha256(),
+                          sizeof(digest), digest) != 1) {
+        throw std::runtime_error("Could not derive password hash");
+    }
+    return "pbkdf2$100000$" + salt + "$" + hex(digest, sizeof(digest));
+}
+
+std::string hmac_sha256(const std::string& key, const std::string& value) {
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_size = 0;
+    if (HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
+             reinterpret_cast<const unsigned char*>(value.data()), value.size(),
+             digest, &digest_size) == nullptr) {
+        throw std::runtime_error("Could not hash device identifier");
+    }
+    return hex(digest, digest_size);
+}
+
 bool verify_password(const std::string& password, const std::string& salt, const std::string& stored) {
+    if (stored.rfind("pbkdf2$100000$", 0) == 0) {
+        const std::string candidate = pbkdf2_hash(password, salt);
+        return constant_time_equal(candidate, stored);
+    }
     if (stored.rfind("scrypt$", 0) == 0) {
         size_t first = stored.find('$');
         size_t second = stored.find('$', first + 1);
@@ -134,11 +173,11 @@ bool valid_text(const std::string& value, size_t max, bool allow_empty = true) {
 bool valid_display_name(const std::string& value) {
     if (!valid_text(value, 50, false))
         return false;
-    const std::string forbidden = "\xE2\x80\x8E\xE2\x80\x8F";
-    if (value.find(forbidden) != std::string::npos)
+    if (value.find("\xE2\x80\xAE") != std::string::npos ||
+        value.find("\xE2\x80\xAD") != std::string::npos)
         return false;
     for (unsigned char c : value) {
-        if (c == 0x7f)
+        if (c < 0x20 || c == 0x7f)
             return false;
     }
     return true;
@@ -147,7 +186,30 @@ bool valid_display_name(const std::string& value) {
 bool valid_http_url(const std::string& value) {
     if (value.empty())
         return true;
-    return value.rfind("https://", 0) == 0 || value.rfind("http://", 0) == 0;
+    std::string prefix = value.substr(0, std::min<size_t>(value.size(), 8));
+    std::transform(prefix.begin(), prefix.end(), prefix.begin(),
+                   [](unsigned char character) {
+                       return static_cast<char>(std::tolower(character));
+                   });
+    return prefix.rfind("https://", 0) == 0 || prefix.rfind("http://", 0) == 0;
+}
+
+bool valid_asset_object_key(const std::string& key) {
+    if (key.rfind("assets/", 0) != 0)
+        return false;
+    const size_t separator = key.find('/', 7);
+    if (separator == std::string::npos || separator == 7 ||
+        key.size() - separator - 1 != 32)
+        return false;
+    for (size_t i = 7; i < separator; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(key[i])))
+            return false;
+    }
+    for (size_t i = separator + 1; i < key.size(); ++i) {
+        if (!std::isxdigit(static_cast<unsigned char>(key[i])))
+            return false;
+    }
+    return true;
 }
 
 void exec_sql(const std::string& sql) {
@@ -185,8 +247,7 @@ void initialize_database(const std::string& path) {
             created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS sessions (
-            token TEXT PRIMARY KEY,
-            token_hash TEXT NOT NULL DEFAULT '',
+            token_hash TEXT PRIMARY KEY,
             user_id INTEGER NOT NULL,
             expires_at TEXT NOT NULL,
             created_at TEXT NOT NULL,
@@ -296,6 +357,55 @@ void initialize_database(const std::string& path) {
             created_at TEXT NOT NULL,
             FOREIGN KEY(reporter_id) REFERENCES users(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS anticheat_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            details TEXT NOT NULL DEFAULT '',
+            game_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'open',
+            reviewed_by INTEGER,
+            reviewed_at TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE SET NULL,
+            FOREIGN KEY(reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+        );
+        CREATE TABLE IF NOT EXISTS anticheat_device_ids (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            device_hash TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            UNIQUE(user_id, device_hash),
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS asset_objects (
+            object_key TEXT PRIMARY KEY,
+            asset_id INTEGER NOT NULL,
+            content_type TEXT NOT NULL,
+            etag TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_anticheat_events_status_created
+            ON anticheat_events(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_anticheat_device_ids_hash
+            ON anticheat_device_ids(device_hash, last_seen_at DESC);
+        CREATE TABLE IF NOT EXISTS moderation_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target_user_id INTEGER NOT NULL,
+            actor_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            expires_at TEXT,
+            revoked_at TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(target_user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY(actor_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_moderation_actions_active
+            ON moderation_actions(target_user_id, action, revoked_at, expires_at);
         CREATE TABLE IF NOT EXISTS game_visits (
             user_id INTEGER NOT NULL,
             game_id INTEGER NOT NULL,
@@ -315,17 +425,79 @@ void initialize_database(const std::string& path) {
         );
     )SQL");
     sqlite3_stmt* columns = nullptr;
+    bool has_token = false;
     bool has_token_hash = false;
     if (sqlite3_prepare_v2(db, "PRAGMA table_info(sessions)", -1, &columns, nullptr) == SQLITE_OK) {
         while (sqlite3_step(columns) == SQLITE_ROW) {
             const unsigned char* name = sqlite3_column_text(columns, 1);
-            if (name && std::string(reinterpret_cast<const char*>(name)) == "token_hash")
-                has_token_hash = true;
+            if (name) {
+                const std::string column_name(reinterpret_cast<const char*>(name));
+                has_token = has_token || column_name == "token";
+                has_token_hash = has_token_hash || column_name == "token_hash";
+            }
         }
         sqlite3_finalize(columns);
     }
     if (!has_token_hash)
         exec_sql("ALTER TABLE sessions ADD COLUMN token_hash TEXT NOT NULL DEFAULT '';");
+    if (has_token) {
+        exec_sql("BEGIN IMMEDIATE");
+        exec_sql("DROP TABLE IF EXISTS sessions_worker_compatible");
+        exec_sql(
+            "CREATE TABLE sessions_worker_compatible ("
+            "token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)");
+        sqlite3_stmt* old_sessions = nullptr;
+        sqlite3_stmt* new_session = nullptr;
+        if (sqlite3_prepare_v2(db,
+                "SELECT token, token_hash, user_id, expires_at, created_at FROM sessions",
+                -1, &old_sessions, nullptr) != SQLITE_OK ||
+            sqlite3_prepare_v2(db,
+                "INSERT OR REPLACE INTO sessions_worker_compatible"
+                "(token_hash, user_id, expires_at, created_at) VALUES(?, ?, ?, ?)",
+                -1, &new_session, nullptr) != SQLITE_OK) {
+            if (old_sessions) sqlite3_finalize(old_sessions);
+            if (new_session) sqlite3_finalize(new_session);
+            exec_sql("ROLLBACK");
+            throw std::runtime_error(sqlite3_errmsg(db));
+        }
+        auto read_migration_text = [](sqlite3_stmt* statement, int column) {
+            const unsigned char* value = sqlite3_column_text(statement, column);
+            return value ? std::string(reinterpret_cast<const char*>(value)) : "";
+        };
+        auto bind_migration_text = [](sqlite3_stmt* statement, int index,
+                                      const std::string& value) {
+            sqlite3_bind_text(statement, index, value.c_str(), -1, SQLITE_TRANSIENT);
+        };
+        bool migration_failed = false;
+        int read_status = SQLITE_OK;
+        while ((read_status = sqlite3_step(old_sessions)) == SQLITE_ROW) {
+            std::string token_hash = read_migration_text(old_sessions, 1);
+            if (token_hash.empty())
+                token_hash = sha256(read_migration_text(old_sessions, 0));
+            sqlite3_reset(new_session);
+            sqlite3_clear_bindings(new_session);
+            bind_migration_text(new_session, 1, token_hash);
+            sqlite3_bind_int64(new_session, 2, sqlite3_column_int64(old_sessions, 2));
+            bind_migration_text(new_session, 3, read_migration_text(old_sessions, 3));
+            bind_migration_text(new_session, 4, read_migration_text(old_sessions, 4));
+            if (sqlite3_step(new_session) != SQLITE_DONE) {
+                migration_failed = true;
+                break;
+            }
+        }
+        if (read_status != SQLITE_DONE)
+            migration_failed = true;
+        sqlite3_finalize(old_sessions);
+        sqlite3_finalize(new_session);
+        if (migration_failed) {
+            exec_sql("ROLLBACK");
+            throw std::runtime_error("Could not migrate sessions to Worker-compatible schema");
+        }
+        exec_sql("DROP TABLE sessions");
+        exec_sql("ALTER TABLE sessions_worker_compatible RENAME TO sessions");
+        exec_sql("COMMIT");
+    }
     bool has_avatar_color = false;
     if (sqlite3_prepare_v2(db, "PRAGMA table_info(users)", -1, &columns, nullptr) == SQLITE_OK) {
         while (sqlite3_step(columns) == SQLITE_ROW) {
@@ -361,10 +533,16 @@ std::string column_text(sqlite3_stmt* stmt, int index) {
 json row_object(sqlite3_stmt* stmt, const std::vector<std::string>& columns) {
     json row;
     for (size_t i = 0; i < columns.size(); ++i) {
-        if (sqlite3_column_type(stmt, static_cast<int>(i)) == SQLITE_INTEGER)
-            row[columns[i]] = sqlite3_column_int64(stmt, static_cast<int>(i));
+        const int column = static_cast<int>(i);
+        const int type = sqlite3_column_type(stmt, column);
+        if (type == SQLITE_INTEGER)
+            row[columns[i]] = sqlite3_column_int64(stmt, column);
+        else if (type == SQLITE_FLOAT)
+            row[columns[i]] = sqlite3_column_double(stmt, column);
+        else if (type == SQLITE_NULL)
+            row[columns[i]] = nullptr;
         else
-            row[columns[i]] = column_text(stmt, static_cast<int>(i));
+            row[columns[i]] = column_text(stmt, column);
     }
     return row;
 }
@@ -430,8 +608,9 @@ bool require_admin(const httplib::Request& request, httplib::Response& response,
 bool valid_username(const std::string& username) {
     if (username.size() < 3 || username.size() > 32)
         return false;
-    for (char c : username)
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-')
+    for (unsigned char c : username)
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-'))
             return false;
     return true;
 }
@@ -480,10 +659,12 @@ void audit_log(long long actor_id, const std::string& action, const std::string&
 }
 
 json game_object(sqlite3_stmt* stmt) {
-    return row_object(stmt, {
+    json game = row_object(stmt, {
         "id", "ownerId", "name", "description", "genre", "isPrivate",
         "maxPlayers", "visits", "playing", "iconUrl", "placeUrl", "createdAt", "updatedAt"
     });
+    game["isPrivate"] = sqlite3_column_int(stmt, 5) != 0;
+    return game;
 }
 
 } // namespace
@@ -491,9 +672,14 @@ json game_object(sqlite3_stmt* stmt) {
 int main(int argc, char** argv) {
     std::string database = "data/klyro.sqlite";
     std::string host = "127.0.0.1";
+    std::string asset_directory = "data/assets";
+    std::string asset_base_url;
     int port = 8080;
     std::string tls_cert;
     std::string tls_key;
+    const char* configured_device_secret = std::getenv("DEVICE_ID_HMAC_SECRET");
+    const std::string device_hmac_secret = configured_device_secret
+        ? configured_device_secret : "";
 
     for (int i = 1; i < argc; ++i) {
         std::string arg(argv[i]);
@@ -503,14 +689,25 @@ int main(int argc, char** argv) {
             host = argv[++i];
         else if (arg == "--database" && i + 1 < argc)
             database = argv[++i];
+        else if (arg == "--asset-directory" && i + 1 < argc)
+            asset_directory = argv[++i];
+        else if (arg == "--asset-base-url" && i + 1 < argc)
+            asset_base_url = argv[++i];
         else if (arg == "--tls-cert" && i + 1 < argc)
             tls_cert = argv[++i];
         else if (arg == "--tls-key" && i + 1 < argc)
             tls_key = argv[++i];
         else if (arg == "--help") {
-            std::cout << "Usage: klyro-backend [--host 127.0.0.1] [--port 8080] [--database data/klyro.sqlite] [--tls-cert cert.pem --tls-key key.pem]\n";
+            std::cout << "Usage: klyro-backend [--host 127.0.0.1] [--port 8080] "
+                         "[--database data/klyro.sqlite] [--asset-directory data/assets] "
+                         "[--asset-base-url http://127.0.0.1:8080/assets] "
+                         "[--tls-cert cert.pem --tls-key key.pem]\n";
             return 0;
         }
+    }
+    if (asset_base_url.empty()) {
+        asset_base_url = std::string(tls_cert.empty() ? "http://" : "https://") +
+            "127.0.0.1:" + std::to_string(port) + "/assets";
     }
 
     try {
@@ -530,15 +727,67 @@ int main(int argc, char** argv) {
     } else {
         server = std::make_unique<httplib::Server>();
     }
-    server->set_payload_max_length(1024 * 1024);
-    server->set_pre_routing_handler([](const httplib::Request&, httplib::Response& response) {
+    server->set_payload_max_length(100 * 1024 * 1024);
+    server->set_pre_routing_handler([](const httplib::Request& request, httplib::Response& response) {
         response.set_header("X-Content-Type-Options", "nosniff");
         response.set_header("X-Frame-Options", "DENY");
         response.set_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
         response.set_header("Referrer-Policy", "no-referrer");
+        response.set_header("Access-Control-Allow-Origin", "*");
+        response.set_header("Access-Control-Allow-Headers", "Authorization, Content-Type");
+        response.set_header("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
+        if (request.method == "OPTIONS") {
+            response.status = 204;
+            return httplib::Server::HandlerResponse::Handled;
+        }
         return httplib::Server::HandlerResponse::Unhandled;
     });
+    server->set_error_handler([](const httplib::Request&, httplib::Response& response) {
+        if (response.status == 404)
+            set_json_response(response, 404, json{{"error", "Not found"}});
+        else if (response.status == 413)
+            set_json_response(response, 413, json{{"error", "Payload too large"}});
+    });
     server->set_keep_alive_max_count(100);
+
+    server->Get("/assets/", [](const httplib::Request&, httplib::Response& response) {
+        error(response, 404, "Asset key is required");
+    });
+
+    server->Get(R"(/assets/(.+))", [asset_directory](const httplib::Request& request,
+                                                      httplib::Response& response) {
+        const std::string object_key = request.matches[1];
+        if (!valid_asset_object_key(object_key)) {
+            error(response, 404, "Asset not found");
+            return;
+        }
+        std::string content_type;
+        std::string etag;
+        {
+            std::lock_guard<std::mutex> lock(database_mutex);
+            sqlite3_stmt* stmt = prepare(
+                "SELECT content_type, etag FROM asset_objects WHERE object_key=?");
+            bind_text(stmt, 1, object_key);
+            if (sqlite3_step(stmt) != SQLITE_ROW) {
+                sqlite3_finalize(stmt);
+                error(response, 404, "Asset not found");
+                return;
+            }
+            content_type = column_text(stmt, 0);
+            etag = column_text(stmt, 1);
+            sqlite3_finalize(stmt);
+        }
+        std::ifstream input(std::filesystem::path(asset_directory) / object_key,
+                            std::ios::binary);
+        if (!input) {
+            error(response, 404, "Asset not found");
+            return;
+        }
+        std::ostringstream content;
+        content << input.rdbuf();
+        response.set_content(content.str(), content_type);
+        response.set_header("ETag", "\"" + etag + "\"");
+    });
 
     server->Get("/health", [](const httplib::Request&, httplib::Response& response) {
         success(response, {{"status", "ok"}, {"service", "klyro-backend"}, {"time", now_iso()}});
@@ -558,11 +807,16 @@ int main(int argc, char** argv) {
             {"users", "/api/v1/users"},
             {"games", "/api/v1/games"},
             {"assets", "/api/v1/assets"},
+            {"assetUpload", "/api/v1/assets/:id/upload"},
             {"friends", "/api/v1/friends"},
             {"groups", "/api/v1/groups"},
             {"messages", "/api/v1/messages"},
             {"economy", "/api/v1/economy"},
-            {"moderation", "/api/v1/reports"}
+            {"moderation", "/api/v1/reports"},
+            {"antiCheat", "/api/v1/anticheat/events"},
+            {"antiCheatDevice", "/api/v1/anticheat/device-id"},
+            {"antiCheatDevices", "/api/v1/admin/anticheat/devices"},
+            {"sanctions", "/api/v1/moderation/me"}
         });
     });
 
@@ -586,7 +840,7 @@ int main(int argc, char** argv) {
 
         std::lock_guard<std::mutex> lock(database_mutex);
         const std::string salt = random_hex(16);
-        const std::string hash = scrypt_hash(password, salt);
+        const std::string hash = pbkdf2_hash(password, salt);
         sqlite3_stmt* stmt = prepare(
             "INSERT INTO users(username, display_name, password_salt, password_hash, bio, created_at) "
             "VALUES(?, ?, ?, ?, '', ?)");
@@ -596,10 +850,11 @@ int main(int argc, char** argv) {
         bind_text(stmt, 4, hash);
         bind_text(stmt, 5, now_iso());
         if (sqlite3_step(stmt) != SQLITE_DONE) {
-            std::string message = std::string(sqlite3_errmsg(db)).find("UNIQUE") != std::string::npos
-                ? "Username already exists" : "Could not create user";
+            const bool duplicate =
+                std::string(sqlite3_errmsg(db)).find("UNIQUE") != std::string::npos;
             sqlite3_finalize(stmt);
-            error(response, 409, message);
+            error(response, duplicate ? 409 : 500,
+                  duplicate ? "Username already exists" : "Could not create user");
             return;
         }
         sqlite3_finalize(stmt);
@@ -630,7 +885,7 @@ int main(int argc, char** argv) {
         bind_text(stmt, 1, username);
         if (sqlite3_step(stmt) != SQLITE_ROW) {
             sqlite3_finalize(stmt);
-            scrypt_hash(password, random_hex(16));
+            pbkdf2_hash(password, random_hex(16));
             error(response, 401, "Invalid credentials");
             return;
         }
@@ -643,8 +898,26 @@ int main(int argc, char** argv) {
             error(response, 401, "Invalid credentials");
             return;
         }
-        if (expected.rfind("scrypt$", 0) != 0) {
-            const std::string rehashed = scrypt_hash(password, salt);
+        sqlite3_stmt* ban = prepare(
+            "SELECT reason, expires_at FROM moderation_actions "
+            "WHERE target_user_id=? AND action='ban' AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?) ORDER BY id DESC LIMIT 1");
+        sqlite3_bind_int64(ban, 1, id);
+        bind_text(ban, 2, now_iso());
+        if (sqlite3_step(ban) == SQLITE_ROW) {
+            const std::string reason = column_text(ban, 0);
+            const std::string expires_at = column_text(ban, 1);
+            sqlite3_finalize(ban);
+            success(response, {
+                {"error", "Account is banned"},
+                {"reason", reason},
+                {"expiresAt", expires_at.empty() ? json(nullptr) : json(expires_at)}
+            }, 403);
+            return;
+        }
+        sqlite3_finalize(ban);
+        if (expected.rfind("pbkdf2$100000$", 0) != 0) {
+            const std::string rehashed = pbkdf2_hash(password, salt);
             sqlite3_stmt* rehash = prepare("UPDATE users SET password_hash=? WHERE id=?");
             bind_text(rehash, 1, rehashed);
             sqlite3_bind_int64(rehash, 2, id);
@@ -656,25 +929,14 @@ int main(int argc, char** argv) {
         const std::string token_hash = sha256(token);
         const std::string now = now_iso();
         // Sessions are valid for 30 days.
-        std::time_t expires = std::time(nullptr) + 30 * 24 * 60 * 60;
-        std::tm tm{};
-        gmtime_r(&expires, &tm);
-        std::ostringstream expires_out;
-        expires_out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
+        const std::string expires_at = iso_time(
+            std::chrono::system_clock::now() + std::chrono::hours(24 * 30));
         exec_sql("DELETE FROM sessions WHERE expires_at <= '" + now + "'");
-        stmt = prepare(
-            "DELETE FROM sessions WHERE rowid=(SELECT rowid FROM sessions WHERE user_id=? "
-            "ORDER BY created_at ASC LIMIT 1) AND (SELECT COUNT(*) FROM sessions WHERE user_id=?)>=5");
-        sqlite3_bind_int64(stmt, 1, id);
-        sqlite3_bind_int64(stmt, 2, id);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        stmt = prepare("INSERT INTO sessions(token, token_hash, user_id, expires_at, created_at) VALUES(?, ?, ?, ?, ?)");
+        stmt = prepare("INSERT INTO sessions(token_hash, user_id, expires_at, created_at) VALUES(?, ?, ?, ?)");
         bind_text(stmt, 1, token_hash);
-        bind_text(stmt, 2, token_hash);
-        sqlite3_bind_int64(stmt, 3, id);
-        bind_text(stmt, 4, expires_out.str());
-        bind_text(stmt, 5, now);
+        sqlite3_bind_int64(stmt, 2, id);
+        bind_text(stmt, 3, expires_at);
+        bind_text(stmt, 4, now);
         if (sqlite3_step(stmt) != SQLITE_DONE) {
             sqlite3_finalize(stmt);
             error(response, 500, "Could not create session");
@@ -740,7 +1002,7 @@ int main(int argc, char** argv) {
         sqlite3_finalize(stmt);
         if (!verify_password(current, salt, stored)) { error(response, 401, "Invalid credentials"); return; }
         const std::string new_salt = random_hex(16);
-        const std::string new_hash = scrypt_hash(new_password, new_salt);
+        const std::string new_hash = pbkdf2_hash(new_password, new_salt);
         stmt = prepare("UPDATE users SET password_salt=?, password_hash=? WHERE id=?");
         bind_text(stmt, 1, new_salt);
         bind_text(stmt, 2, new_hash);
@@ -950,11 +1212,24 @@ int main(int argc, char** argv) {
         AuthUser auth;
         if (!require_auth(request, response, auth))
             return;
-        if (!rate_limit(request_key(request, "game_visit"), 60, std::chrono::minutes(1))) {
+        const std::string visit_rate_key = "game_visit|" + std::to_string(auth.id);
+        if (!rate_limit(visit_rate_key, 60, std::chrono::minutes(1))) {
             error(response, 429, "Too many visit requests"); return;
         }
         const long long id = std::stoll(request.matches[1]);
         std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* restriction = prepare(
+            "SELECT 1 FROM moderation_actions WHERE target_user_id=? "
+            "AND action='game_restriction' AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?) LIMIT 1");
+        sqlite3_bind_int64(restriction, 1, auth.id);
+        bind_text(restriction, 2, now_iso());
+        if (sqlite3_step(restriction) == SQLITE_ROW) {
+            sqlite3_finalize(restriction);
+            error(response, 403, "Game access is restricted");
+            return;
+        }
+        sqlite3_finalize(restriction);
         sqlite3_stmt* stmt = prepare("SELECT owner_id, is_private FROM games WHERE id=?");
         sqlite3_bind_int64(stmt, 1, id);
         if (sqlite3_step(stmt) != SQLITE_ROW) {
@@ -965,23 +1240,34 @@ int main(int argc, char** argv) {
         const long long owner_id = sqlite3_column_int64(stmt, 0);
         const bool is_private = sqlite3_column_int(stmt, 1) != 0;
         sqlite3_finalize(stmt);
-        if (is_private && auth.id != owner_id && auth.role != "admin") {
+        if (is_private && auth.id != owner_id) {
             error(response, 404, "Game not found");
             return;
         }
-        stmt = prepare("INSERT OR IGNORE INTO game_visits(user_id, game_id, visited_at) VALUES(?, ?, ?)");
+        exec_sql("BEGIN IMMEDIATE");
+        stmt = prepare(
+            "INSERT INTO game_visits(user_id, game_id, visited_at) VALUES(?, ?, ?) "
+            "ON CONFLICT(user_id, game_id) DO UPDATE SET visited_at=excluded.visited_at");
         sqlite3_bind_int64(stmt, 1, auth.id);
         sqlite3_bind_int64(stmt, 2, id);
         bind_text(stmt, 3, now_iso());
-        sqlite3_step(stmt);
-        bool inserted = sqlite3_changes(db) > 0;
+        const bool visit_saved = sqlite3_step(stmt) == SQLITE_DONE;
         sqlite3_finalize(stmt);
-        if (inserted) {
-            stmt = prepare("UPDATE games SET visits=visits+1 WHERE id=?");
-            sqlite3_bind_int64(stmt, 1, id);
-            sqlite3_step(stmt);
-            sqlite3_finalize(stmt);
+        if (!visit_saved) {
+            exec_sql("ROLLBACK");
+            error(response, 500, "Could not record game visit");
+            return;
         }
+        stmt = prepare("UPDATE games SET visits=visits+1 WHERE id=?");
+        sqlite3_bind_int64(stmt, 1, id);
+        const bool game_updated = sqlite3_step(stmt) == SQLITE_DONE;
+        sqlite3_finalize(stmt);
+        if (!game_updated) {
+            exec_sql("ROLLBACK");
+            error(response, 500, "Could not record game visit");
+            return;
+        }
+        exec_sql("COMMIT");
 
         stmt = prepare("SELECT id, address, port, max_players, player_count FROM game_servers "
                        "WHERE game_id=? AND status='running' AND player_count < max_players ORDER BY player_count DESC LIMIT 1");
@@ -1002,7 +1288,7 @@ int main(int argc, char** argv) {
             return;
         const long long id = std::stoll(request.matches[1]);
         std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* owner = prepare("SELECT owner_id FROM games WHERE id=?");
+        sqlite3_stmt* owner = prepare("SELECT owner_id, is_private FROM games WHERE id=?");
         sqlite3_bind_int64(owner, 1, id);
         if (sqlite3_step(owner) != SQLITE_ROW) {
             sqlite3_finalize(owner);
@@ -1010,7 +1296,12 @@ int main(int argc, char** argv) {
             return;
         }
         long long owner_id = sqlite3_column_int64(owner, 0);
+        const bool is_private = sqlite3_column_int(owner, 1) != 0;
         sqlite3_finalize(owner);
+        if (is_private && auth.id != owner_id && auth.role != "admin") {
+            error(response, 404, "Game not found");
+            return;
+        }
         if (auth.id != owner_id && auth.role != "admin") { error(response, 403, "Cannot delete this game"); return; }
         sqlite3_stmt* stmt = prepare("DELETE FROM games WHERE id=?");
         sqlite3_bind_int64(stmt, 1, id);
@@ -1072,6 +1363,126 @@ int main(int argc, char** argv) {
             assets.push_back(row_object(stmt, {"id", "creatorId", "name", "description", "assetType", "contentUrl", "price", "state", "createdAt"}));
         sqlite3_finalize(stmt);
         success(response, {{"assets", assets}});
+    });
+
+    server->Post(R"(/api/v1/assets/(\d+)/upload)",
+                 [asset_directory, asset_base_url](const httplib::Request& request,
+                                                    httplib::Response& response) {
+        AuthUser auth;
+        if (!require_auth(request, response, auth))
+            return;
+        const std::string upload_rate_key = "asset_upload|" + std::to_string(auth.id);
+        if (!rate_limit(upload_rate_key, 20, std::chrono::hours(1))) {
+            error(response, 429, "Too many asset uploads");
+            return;
+        }
+        const long long asset_id = std::stoll(request.matches[1]);
+        {
+            std::lock_guard<std::mutex> lock(database_mutex);
+            sqlite3_stmt* stmt = prepare("SELECT creator_id FROM assets WHERE id=?");
+            sqlite3_bind_int64(stmt, 1, asset_id);
+            if (sqlite3_step(stmt) != SQLITE_ROW) {
+                sqlite3_finalize(stmt);
+                error(response, 404, "Asset not found");
+                return;
+            }
+            const long long creator_id = sqlite3_column_int64(stmt, 0);
+            sqlite3_finalize(stmt);
+            if (creator_id != auth.id && auth.role != "admin") {
+                error(response, 403, "Cannot modify this asset");
+                return;
+            }
+        }
+
+        std::string content_type = request.get_header_value("Content-Type");
+        if (content_type.empty())
+            content_type = "application/octet-stream";
+        bool valid_content_type = valid_text(content_type, 128, false);
+        for (unsigned char character : content_type) {
+            if (character < 0x20 || character == 0x7f)
+                valid_content_type = false;
+        }
+        if (!valid_content_type) {
+            error(response, 400, "Invalid content type");
+            return;
+        }
+
+        const std::string object_key =
+            "assets/" + std::to_string(asset_id) + "/" + random_hex(16);
+        const std::filesystem::path file_path =
+            std::filesystem::path(asset_directory) / object_key;
+        std::error_code file_error;
+        std::filesystem::create_directories(file_path.parent_path(), file_error);
+        if (file_error) {
+            error(response, 500, "Could not store asset");
+            return;
+        }
+        {
+            std::ofstream output(file_path, std::ios::binary | std::ios::trunc);
+            if (!output ||
+                !output.write(request.body.data(),
+                              static_cast<std::streamsize>(request.body.size()))) {
+                output.close();
+                std::filesystem::remove(file_path, file_error);
+                error(response, 500, "Could not store asset");
+                return;
+            }
+        }
+
+        std::string base_url = asset_base_url;
+        while (!base_url.empty() && base_url.back() == '/')
+            base_url.pop_back();
+        const std::string content_url = base_url + "/" + object_key;
+        const std::string etag = sha256(request.body);
+        bool saved = false;
+        {
+            std::lock_guard<std::mutex> lock(database_mutex);
+            exec_sql("BEGIN IMMEDIATE");
+            sqlite3_stmt* owner = prepare("SELECT creator_id FROM assets WHERE id=?");
+            sqlite3_bind_int64(owner, 1, asset_id);
+            const bool exists = sqlite3_step(owner) == SQLITE_ROW;
+            const long long creator_id = exists ? sqlite3_column_int64(owner, 0) : 0;
+            sqlite3_finalize(owner);
+            if (!exists || (creator_id != auth.id && auth.role != "admin")) {
+                exec_sql("ROLLBACK");
+                std::filesystem::remove(file_path, file_error);
+                error(response, exists ? 403 : 404,
+                      exists ? "Cannot modify this asset" : "Asset not found");
+                return;
+            }
+
+            sqlite3_stmt* object = prepare(
+                "INSERT INTO asset_objects(object_key, asset_id, content_type, etag, created_at) "
+                "VALUES(?, ?, ?, ?, ?)");
+            bind_text(object, 1, object_key);
+            sqlite3_bind_int64(object, 2, asset_id);
+            bind_text(object, 3, content_type);
+            bind_text(object, 4, etag);
+            bind_text(object, 5, now_iso());
+            const bool object_saved = sqlite3_step(object) == SQLITE_DONE;
+            sqlite3_finalize(object);
+            if (!object_saved) {
+                exec_sql("ROLLBACK");
+                std::filesystem::remove(file_path, file_error);
+                error(response, 500, "Could not store asset");
+                return;
+            }
+            sqlite3_stmt* update = prepare("UPDATE assets SET content_url=? WHERE id=?");
+            bind_text(update, 1, content_url);
+            sqlite3_bind_int64(update, 2, asset_id);
+            saved = sqlite3_step(update) == SQLITE_DONE;
+            sqlite3_finalize(update);
+            if (saved)
+                exec_sql("COMMIT");
+            else
+                exec_sql("ROLLBACK");
+        }
+        if (!saved) {
+            std::filesystem::remove(file_path, file_error);
+            error(response, 500, "Could not store asset");
+            return;
+        }
+        success(response, {{"id", asset_id}, {"contentUrl", content_url}});
     });
 
     server->Post(R"(/api/v1/assets/(\d+)/purchase)", [](const httplib::Request& request, httplib::Response& response) {
@@ -1351,6 +1762,17 @@ int main(int argc, char** argv) {
             error(response, 400, "Invalid channel"); return;
         }
         std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* restriction = prepare(
+            "SELECT 1 FROM moderation_actions WHERE target_user_id=? "
+            "AND action='chat_restriction' AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?) LIMIT 1");
+        sqlite3_bind_int64(restriction, 1, auth.id);
+        bind_text(restriction, 2, now_iso());
+        if (sqlite3_step(restriction) == SQLITE_ROW) {
+            sqlite3_finalize(restriction);
+            error(response, 403, "Chat access is restricted"); return;
+        }
+        sqlite3_finalize(restriction);
         if (body.contains("recipientId") && !body["recipientId"].is_null()) {
             const long long recipient = body["recipientId"].get<long long>();
             sqlite3_stmt* recipient_check = prepare("SELECT 1 FROM users WHERE id=?");
@@ -1531,6 +1953,337 @@ int main(int argc, char** argv) {
         if (!found) { error(response, 404, "Report not found"); return; }
         audit_log(auth.id, "resolve_report", "report", body["id"].get<long long>());
         success(response, {{"status", "resolved"}});
+    });
+
+    server->Get("/api/v1/moderation/me", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_auth(request, response, auth))
+            return;
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* stmt = prepare(
+            "SELECT id, action, reason, expires_at, created_at FROM moderation_actions "
+            "WHERE target_user_id=? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?) ORDER BY id DESC");
+        sqlite3_bind_int64(stmt, 1, auth.id);
+        bind_text(stmt, 2, now_iso());
+        json actions = json::array();
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+            actions.push_back(row_object(stmt, {"id", "action", "reason", "expiresAt", "createdAt"}));
+        sqlite3_finalize(stmt);
+        success(response, {{"actions", actions}});
+    });
+
+    server->Post("/api/v1/anticheat/events", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_auth(request, response, auth))
+            return;
+        const std::string event_rate_key = "anticheat_event|" + std::to_string(auth.id);
+        if (!rate_limit(event_rate_key, 20, std::chrono::minutes(1))) {
+            error(response, 429, "Too many anti-cheat events"); return;
+        }
+        json body;
+        try { body = json::parse(request.body); }
+        catch (...) { error(response, 400, "Invalid JSON"); return; }
+        if (!body.contains("eventType") || !body["eventType"].is_string() ||
+            (body.contains("details") && !body["details"].is_string())) {
+            error(response, 400, "Invalid anti-cheat event"); return;
+        }
+        const std::string event_type = body["eventType"].get<std::string>();
+        const std::vector<std::string> event_types = {
+            "debugger_detected", "process_integrity_failed", "client_tampering",
+            "suspicious_movement", "other"
+        };
+        const std::string details = body.value("details", "");
+        if (std::find(event_types.begin(), event_types.end(), event_type) == event_types.end() ||
+            !valid_text(details, 1000)) {
+            error(response, 400, "Invalid anti-cheat event"); return;
+        }
+        long long game_id = 0;
+        if (body.contains("gameId") && !body["gameId"].is_null()) {
+            if (!body["gameId"].is_number_integer() || body["gameId"].get<long long>() <= 0) {
+                error(response, 400, "Invalid gameId"); return;
+            }
+            game_id = body["gameId"].get<long long>();
+        }
+        std::lock_guard<std::mutex> lock(database_mutex);
+        if (game_id > 0) {
+            sqlite3_stmt* game = prepare("SELECT 1 FROM games WHERE id=?");
+            sqlite3_bind_int64(game, 1, game_id);
+            const bool found = sqlite3_step(game) == SQLITE_ROW;
+            sqlite3_finalize(game);
+            if (!found) { error(response, 404, "Game not found"); return; }
+        }
+        sqlite3_stmt* stmt = prepare(
+            "INSERT INTO anticheat_events(user_id, event_type, details, game_id, created_at) "
+            "VALUES(?, ?, ?, ?, ?)");
+        sqlite3_bind_int64(stmt, 1, auth.id);
+        bind_text(stmt, 2, event_type);
+        bind_text(stmt, 3, details);
+        if (game_id > 0) sqlite3_bind_int64(stmt, 4, game_id);
+        else sqlite3_bind_null(stmt, 4);
+        bind_text(stmt, 5, now_iso());
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            error(response, 500, "Could not record anti-cheat event"); return;
+        }
+        const long long event_id = sqlite3_last_insert_rowid(db);
+        sqlite3_finalize(stmt);
+        success(response, {{"id", event_id}, {"status", "open"}}, 201);
+    });
+
+    server->Post("/api/v1/anticheat/device-id",
+                 [device_hmac_secret](const httplib::Request& request,
+                                      httplib::Response& response) {
+        AuthUser auth;
+        if (!require_auth(request, response, auth))
+            return;
+        if (device_hmac_secret.size() < 32 || device_hmac_secret.size() > 4096) {
+            error(response, 503, "Device identifier reporting is not configured");
+            return;
+        }
+        const std::string rate_key = "device_report|" + std::to_string(auth.id);
+        if (!rate_limit(rate_key, 24, std::chrono::hours(24))) {
+            error(response, 429, "Too many device identifier reports");
+            return;
+        }
+        json body;
+        try { body = json::parse(request.body); }
+        catch (...) { error(response, 400, "Invalid JSON"); return; }
+        if (!body.is_object() || !body.contains("hardwareId") ||
+            !body["hardwareId"].is_string()) {
+            error(response, 400, "Invalid device identifier");
+            return;
+        }
+        const std::string hardware_id = body["hardwareId"].get<std::string>();
+        if (!valid_text(hardware_id, 256, false) || hardware_id.size() < 3) {
+            error(response, 400, "Invalid device identifier");
+            return;
+        }
+        const std::string device_hash = hmac_sha256(device_hmac_secret, hardware_id);
+        const std::string now = now_iso();
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* stmt = prepare(
+            "INSERT INTO anticheat_device_ids(user_id, device_hash, first_seen_at, last_seen_at) "
+            "VALUES(?, ?, ?, ?) ON CONFLICT(user_id, device_hash) "
+            "DO UPDATE SET last_seen_at=excluded.last_seen_at");
+        sqlite3_bind_int64(stmt, 1, auth.id);
+        bind_text(stmt, 2, device_hash);
+        bind_text(stmt, 3, now);
+        bind_text(stmt, 4, now);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            error(response, 500, "Could not record device identifier");
+            return;
+        }
+        sqlite3_finalize(stmt);
+        success(response, {{"status", "recorded"}}, 201);
+    });
+
+    server->Get("/api/v1/admin/anticheat/devices",
+                [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_admin(request, response, auth))
+            return;
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* stmt = prepare(
+            "SELECT d.id, d.user_id, u.username, d.device_hash, d.first_seen_at, d.last_seen_at "
+            "FROM anticheat_device_ids d JOIN users u ON u.id=d.user_id "
+            "ORDER BY d.last_seen_at DESC LIMIT 100");
+        json devices = json::array();
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+            devices.push_back(row_object(stmt, {
+                "id", "userId", "username", "deviceHash", "firstSeenAt", "lastSeenAt"
+            }));
+        sqlite3_finalize(stmt);
+        success(response, {{"devices", devices}});
+    });
+
+    server->Get("/api/v1/admin/anticheat/events", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_admin(request, response, auth))
+            return;
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* stmt = prepare(
+            "SELECT e.id, e.user_id, u.username, e.event_type, e.details, e.game_id, "
+            "e.status, e.reviewed_by, e.reviewed_at, e.created_at "
+            "FROM anticheat_events e JOIN users u ON u.id=e.user_id "
+            "ORDER BY CASE e.status WHEN 'open' THEN 0 ELSE 1 END, e.id DESC LIMIT 100");
+        json events = json::array();
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+            events.push_back(row_object(stmt, {
+                "id", "userId", "username", "eventType", "details", "gameId",
+                "status", "reviewedBy", "reviewedAt", "createdAt"
+            }));
+        sqlite3_finalize(stmt);
+        success(response, {{"events", events}});
+    });
+
+    server->Post(R"(/api/v1/admin/anticheat/events/(\d+)/review)", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_admin(request, response, auth))
+            return;
+        json body;
+        try { body = json::parse(request.body); }
+        catch (...) { error(response, 400, "Invalid JSON"); return; }
+        if (!body.contains("status") || !body["status"].is_string() ||
+            (body["status"] != "confirmed" && body["status"] != "dismissed")) {
+            error(response, 400, "status must be confirmed or dismissed"); return;
+        }
+        const long long event_id = std::stoll(request.matches[1]);
+        const std::string status = body["status"].get<std::string>();
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* stmt = prepare(
+            "UPDATE anticheat_events SET status=?, reviewed_by=?, reviewed_at=? "
+            "WHERE id=? AND status='open'");
+        bind_text(stmt, 1, status);
+        sqlite3_bind_int64(stmt, 2, auth.id);
+        bind_text(stmt, 3, now_iso());
+        sqlite3_bind_int64(stmt, 4, event_id);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            error(response, 500, "Could not review anti-cheat event"); return;
+        }
+        const bool changed = sqlite3_changes(db) > 0;
+        sqlite3_finalize(stmt);
+        if (!changed) { error(response, 404, "Open anti-cheat event not found"); return; }
+        audit_log(auth.id, "anticheat_event_" + status, "anticheat_event", event_id);
+        success(response, {{"status", status}});
+    });
+
+    server->Get("/api/v1/admin/moderation/actions", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_admin(request, response, auth))
+            return;
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* stmt = prepare(
+            "SELECT a.id, a.target_user_id, target.username, a.actor_id, actor.username, "
+            "a.action, a.reason, a.expires_at, a.revoked_at, a.created_at "
+            "FROM moderation_actions a JOIN users target ON target.id=a.target_user_id "
+            "JOIN users actor ON actor.id=a.actor_id ORDER BY a.id DESC LIMIT 100");
+        json actions = json::array();
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+            actions.push_back(row_object(stmt, {
+                "id", "targetUserId", "targetUsername", "actorId", "actorUsername",
+                "action", "reason", "expiresAt", "revokedAt", "createdAt"
+            }));
+        sqlite3_finalize(stmt);
+        success(response, {{"actions", actions}});
+    });
+
+    server->Post("/api/v1/admin/moderation/actions", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_admin(request, response, auth))
+            return;
+        json body;
+        try { body = json::parse(request.body); }
+        catch (...) { error(response, 400, "Invalid JSON"); return; }
+        if (!body.contains("targetUserId") || !body["targetUserId"].is_number_integer() ||
+            !body.contains("action") || !body["action"].is_string() ||
+            !body.contains("reason") || !body["reason"].is_string()) {
+            error(response, 400, "Invalid moderation action"); return;
+        }
+        const long long target_id = body["targetUserId"].get<long long>();
+        const std::string action = body["action"].get<std::string>();
+        const std::string reason = body["reason"].get<std::string>();
+        const std::vector<std::string> allowed_actions = {
+            "warning", "chat_restriction", "game_restriction", "ban"
+        };
+        if (target_id <= 0 ||
+            std::find(allowed_actions.begin(), allowed_actions.end(), action) == allowed_actions.end() ||
+            !valid_text(reason, 500, false) || target_id == auth.id) {
+            error(response, 400, "Invalid moderation action"); return;
+        }
+        std::optional<long long> duration_hours;
+        if (body.contains("durationHours") && !body["durationHours"].is_null()) {
+            if (!body["durationHours"].is_number_integer()) {
+                error(response, 400, "durationHours must be an integer"); return;
+            }
+            duration_hours = body["durationHours"].get<long long>();
+            if (*duration_hours < 1 || *duration_hours > 8760) {
+                error(response, 400, "durationHours must be between 1 and 8760"); return;
+            }
+        }
+        std::string expires_at;
+        if (duration_hours) {
+            expires_at = iso_time(std::chrono::system_clock::now() +
+                                  std::chrono::hours(*duration_hours));
+        }
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* target = prepare("SELECT 1 FROM users WHERE id=?");
+        sqlite3_bind_int64(target, 1, target_id);
+        const bool target_exists = sqlite3_step(target) == SQLITE_ROW;
+        sqlite3_finalize(target);
+        if (!target_exists) { error(response, 404, "User not found"); return; }
+
+        exec_sql("BEGIN IMMEDIATE");
+        sqlite3_stmt* stmt = prepare(
+            "INSERT INTO moderation_actions(target_user_id, actor_id, action, reason, expires_at, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?)");
+        sqlite3_bind_int64(stmt, 1, target_id);
+        sqlite3_bind_int64(stmt, 2, auth.id);
+        bind_text(stmt, 3, action);
+        bind_text(stmt, 4, reason);
+        if (expires_at.empty()) sqlite3_bind_null(stmt, 5);
+        else bind_text(stmt, 5, expires_at);
+        const std::string created_at = now_iso();
+        bind_text(stmt, 6, created_at);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            exec_sql("ROLLBACK");
+            error(response, 500, "Could not apply moderation action"); return;
+        }
+        const long long action_id = sqlite3_last_insert_rowid(db);
+        sqlite3_finalize(stmt);
+        if (action == "ban") {
+            stmt = prepare("DELETE FROM sessions WHERE user_id=?");
+            sqlite3_bind_int64(stmt, 1, target_id);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                sqlite3_finalize(stmt);
+                exec_sql("ROLLBACK");
+                error(response, 500, "Could not revoke user sessions"); return;
+            }
+            sqlite3_finalize(stmt);
+            stmt = prepare("UPDATE users SET status='offline' WHERE id=?");
+            sqlite3_bind_int64(stmt, 1, target_id);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                sqlite3_finalize(stmt);
+                exec_sql("ROLLBACK");
+                error(response, 500, "Could not update user status"); return;
+            }
+            sqlite3_finalize(stmt);
+        }
+        exec_sql("COMMIT");
+        audit_log(auth.id, "moderation_" + action, "user", target_id, reason);
+        success(response, {
+            {"id", action_id}, {"targetUserId", target_id}, {"action", action},
+            {"reason", reason},
+            {"expiresAt", expires_at.empty() ? json(nullptr) : json(expires_at)},
+            {"createdAt", created_at}
+        }, 201);
+    });
+
+    server->Post(R"(/api/v1/admin/moderation/actions/(\d+)/revoke)", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_admin(request, response, auth))
+            return;
+        const long long action_id = std::stoll(request.matches[1]);
+        const std::string revoked_at = now_iso();
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* stmt = prepare(
+            "UPDATE moderation_actions SET revoked_at=? WHERE id=? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?)");
+        bind_text(stmt, 1, revoked_at);
+        sqlite3_bind_int64(stmt, 2, action_id);
+        bind_text(stmt, 3, revoked_at);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            error(response, 500, "Could not revoke moderation action"); return;
+        }
+        const bool changed = sqlite3_changes(db) > 0;
+        sqlite3_finalize(stmt);
+        if (!changed) { error(response, 404, "Active moderation action not found"); return; }
+        audit_log(auth.id, "revoke_moderation_action", "moderation_action", action_id);
+        success(response, {{"status", "revoked"}, {"revokedAt", revoked_at}});
     });
 
     server->set_exception_handler([](const httplib::Request&, httplib::Response& response, std::exception_ptr exception) {

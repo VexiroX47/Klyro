@@ -183,6 +183,11 @@ ApiResult ApiClient::FetchGames()
     return result;
 }
 
+ApiResult ApiClient::VisitGame(long long gameId)
+{
+    return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/visit", {}, true);
+}
+
 ApiResult ApiClient::FetchInventory()
 {
     return Request("GET", "/api/v1/inventory", {}, true);
@@ -255,6 +260,31 @@ ApiResult ApiClient::SendChatMessage(const std::string& body, const std::string&
     if (recipientId > 0)
         payload["recipientId"] = recipientId;
     return Request("POST", "/api/v1/messages", payload, true);
+}
+
+ApiResult ApiClient::ReportAntiCheatEvent(const std::string& eventType, const std::string& details,
+                                          long long gameId)
+{
+    nlohmann::json payload = {{"eventType", eventType}, {"details", details}};
+    if (gameId > 0)
+        payload["gameId"] = gameId;
+    return Request("POST", "/api/v1/anticheat/events", payload, true);
+}
+
+ApiResult ApiClient::ReportAntiCheatDevice(const std::string& hardwareId)
+{
+    if (!m_SSL)
+    {
+        return {false, 0, "Device identifier reporting requires HTTPS",
+                nlohmann::json::object()};
+    }
+    return Request("POST", "/api/v1/anticheat/device-id",
+                   {{"hardwareId", hardwareId}}, true);
+}
+
+ApiResult ApiClient::FetchModerationActions()
+{
+    return Request("GET", "/api/v1/moderation/me", {}, true);
 }
 
 ApiResult ApiClient::FetchEconomy()

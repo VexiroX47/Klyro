@@ -71,7 +71,7 @@ inline bool RayVsBox(const glm::vec3& origin, const glm::vec3& dir, const Box& b
 
 // Shoots a ray and returns the nearest thing it hits (a box, or the ground at height 0)
 inline RayHit Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance,
-                      const std::vector<Box>& boxes)
+                      const std::vector<Box>& boxes, float padding = 0.0f)
 {
     RayHit best;
     best.distance = maxDistance;
@@ -81,7 +81,11 @@ inline RayHit Raycast(const glm::vec3& origin, const glm::vec3& direction, float
     {
         float distance;
         glm::vec3 normal;
-        if (RayVsBox(origin, dir, boxes[i], distance, normal) && distance < best.distance)
+        const Box paddedBox{
+            boxes[i].min - glm::vec3(padding),
+            boxes[i].max + glm::vec3(padding)
+        };
+        if (RayVsBox(origin, dir, paddedBox, distance, normal) && distance < best.distance)
         {
             best.hit = true;
             best.distance = distance;
@@ -90,9 +94,9 @@ inline RayHit Raycast(const glm::vec3& origin, const glm::vec3& direction, float
         }
     }
 
-    if (dir.y < -1e-6f && origin.y > 0.0f)
+    if (dir.y < -1e-6f && origin.y > -padding)
     {
-        float distance = -origin.y / dir.y;
+        float distance = (-padding - origin.y) / dir.y;
         if (distance < best.distance)
         {
             best.hit = true;

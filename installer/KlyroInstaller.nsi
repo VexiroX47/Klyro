@@ -194,6 +194,9 @@ Section "Klyro Desktop Client" SecMain
     SetOutPath "$INSTDIR\assets"
     File /r "${ASSETDIR}\*.*"
 
+    SetOutPath "$INSTDIR\source\UltimateAntiCheat"
+    File /r "${OUTDIR}\source\UltimateAntiCheat\*.*"
+
     SetOutPath "$INSTDIR"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -219,6 +222,7 @@ Section "Uninstall"
     Delete "$INSTDIR\klyro-client.exe"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir /r "$INSTDIR\assets"
+    RMDir /r "$INSTDIR\source"
     RMDir "$INSTDIR"
     Delete "$APPDATA\Klyro\session.dat"
     RMDir "$APPDATA\Klyro"
