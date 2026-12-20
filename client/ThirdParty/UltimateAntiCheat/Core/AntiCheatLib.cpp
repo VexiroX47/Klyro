@@ -146,11 +146,21 @@ struct AntiCheat::Impl
 
     ~Impl()
     {
-        this->ProtectedSettings->Reset();
-        delete this->ProtectedSettings;
+        this->Monitor.reset();
+        this->AntiDebugger.reset();
+        this->Barrier.reset();
 
         if (this->Evidence != nullptr)
+        {
             delete this->Evidence;
+            this->Evidence = nullptr;
+        }
+
+        this->NetworkClient.reset();
+
+        this->ProtectedSettings->Reset();
+        delete this->ProtectedSettings;
+        this->ProtectedSettings = nullptr;
     }
 
     Error Initialize(std::string licenseKey);
