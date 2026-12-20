@@ -34,6 +34,11 @@ Window::Window(int width, int height, const char* title)
         if (auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle)))
             window->AppendTypedText(codepoint);
     });
+    glfwSetScrollCallback(m_Handle, [](GLFWwindow* handle, double, double yOffset)
+    {
+        if (auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle)))
+            window->m_ScrollDelta += static_cast<float>(yOffset);
+    });
 
     // this is to load the openGL functions
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
@@ -83,6 +88,13 @@ glm::vec2 Window::GetMouseDelta()
                     static_cast<float>(y - m_LastMouseY));
     m_LastMouseX = x;
     m_LastMouseY = y;
+    return delta;
+}
+
+float Window::ConsumeScrollDelta()
+{
+    float delta = m_ScrollDelta;
+    m_ScrollDelta = 0.0f;
     return delta;
 }
 
