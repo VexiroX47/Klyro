@@ -351,6 +351,7 @@ static int RunApp()
 
         glm::vec2 mousePosition = window.GetMousePosition();
         glm::vec2 mouseDelta = window.GetMouseDelta();
+        float scrollDelta = window.ConsumeScrollDelta();
         bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
         bool mousePressed = mouseDown && !mouseWasDown;
         mouseWasDown = mouseDown;
@@ -581,6 +582,10 @@ static int RunApp()
             if (cursorCaptured)
             {
                 input.look = mouseDelta;
+                if (!chatOpen && scrollDelta != 0.0f)
+                {
+                    player.camera.Zoom(scrollDelta);
+                }
             }
 
             player.Update(input, deltaTime, colliders);
