@@ -59,7 +59,7 @@ void Player::Update(const PlayerInput& input, float deltaTime, const std::vector
         onGround = true;
     }
 
-    camera.position = position + glm::vec3(0.0f, eyeHeight, 0.0f);
+    camera.Follow(position + glm::vec3(0.0f, eyeHeight, 0.0f), deltaTime);
 }
 
 void Player::MoveAxis(int axis, float amount, const std::vector<Box>& colliders)
