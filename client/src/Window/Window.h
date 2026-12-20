@@ -20,6 +20,7 @@ public:
     bool IsKeyDown(int key) const;
     bool IsMouseButtonDown(int button) const;
     glm::vec2 GetMouseDelta();
+    float ConsumeScrollDelta();
     void SetCursorCaptured(bool captured);
     glm::vec2 GetMousePosition() const;
     void AppendTypedText(unsigned int codepoint);
@@ -34,5 +35,6 @@ private:
     double m_LastMouseX = 0.0;
     double m_LastMouseY = 0.0;
     bool m_FirstMouse = true;
+    float m_ScrollDelta = 0.0f;
     std::string m_TypedText;
 };
