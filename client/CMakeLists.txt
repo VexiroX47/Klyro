@@ -34,6 +34,7 @@ if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_include_directories(klyro-ultimate-anticheat PUBLIC "${KLYRO_UAC_ROOT}")
     target_compile_definitions(klyro-ultimate-anticheat PRIVATE
         KLYRO_ENABLE_UAC_RUNTIME_PREVENTIONS=1
+        KLYRO_DISABLE_UAC_RUNTIME_IMAGE_MUTATION=1
         KLYRO_DISABLE_UAC_TLS_CALLBACK=1
         _CRT_SECURE_NO_WARNINGS
         _WIN32_WINNT=0x0A00

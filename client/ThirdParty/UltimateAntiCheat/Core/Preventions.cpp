@@ -46,6 +46,7 @@ Error Preventions::DeployBarrier()
 {
     Error retError = Error::OK;
 
+#ifndef KLYRO_DISABLE_UAC_RUNTIME_IMAGE_MUTATION
     if (!Process::ChangeNumberOfSections(_MAIN_MODULE_NAME, 1)) //change # of sections to 1
     {
         Logger::logf(Err, "Failed to change number of sections @ Preventions::DeployBarrier");
@@ -59,9 +60,11 @@ Error Preventions::DeployBarrier()
         retError = Error::CANT_STARTUP;
     }
 #endif
+#endif
 
     IsPreventingThreadCreation = true; //used in TLS callback to prevent thread creation (can stop shellcode + module injection)
 
+#ifndef KLYRO_DISABLE_UAC_RUNTIME_IMAGE_MUTATION
     if (RandomizeModuleName()) //randomize our main module name at runtime
     {
         Logger::logf(Info, " Randomized our executable's module's name!");
@@ -71,6 +74,7 @@ Error Preventions::DeployBarrier()
         Logger::logf(Err, " Couldn't change our module's name @ Preventions::DeployBarrier");
         retError = Error::CANT_APPLY_TECHNIQUE;
     }
+#endif
 
     //if (!StopAPCInjection()) //patch over ntdll.dll Ordinal8 unnamed function
     //{

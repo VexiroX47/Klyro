@@ -24,7 +24,9 @@ changes cannot be safely reversed; detection monitoring also remains active
 until exit. Win32k system-call blocking is disabled because the GLFW/OpenGL
 client requires those Windows GUI calls. The TLS callback's thread-start patch
 remains disabled because it runs before game launch and uses an undocumented
-Windows stack offset.
+Windows stack offset. Runtime section-header changes, image remapping, and
+module-name randomization are also disabled because Klyro starts protection
+after the renderer is active.
 
 The client uses UAC under AGPL-3.0. Preserve this attribution and license, and
 provide the corresponding source for distributed builds. The Klyro source is
