@@ -12,11 +12,11 @@ Window::Window(int width, int height, const char* title)
         return;
     }
 
-    // Ask for modern openGL 3.3 and 4x anti-aliasing
+    // Ask for modern OpenGL 3.3 and 8x anti-aliasing
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_SAMPLES, 4);
+    glfwWindowHint(GLFW_SAMPLES, 8);
 
     m_Handle = glfwCreateWindow(width, height, title, nullptr, nullptr);
     if (!m_Handle)
@@ -50,6 +50,14 @@ Window::Window(int width, int height, const char* title)
     }
 
     glEnable(GL_MULTISAMPLE);
+    GLint sampleBuffers = 0;
+    GLint samples = 0;
+    glGetIntegerv(GL_SAMPLE_BUFFERS, &sampleBuffers);
+    glGetIntegerv(GL_SAMPLES, &samples);
+    if (sampleBuffers == 0 || samples == 0)
+        std::cerr << "Multisample anti-aliasing is unavailable\n";
+    else
+        std::cout << "Multisample anti-aliasing: " << samples << "x\n";
 }
 
 Window::~Window()

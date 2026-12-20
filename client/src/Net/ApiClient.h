@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct KlyroUser
@@ -65,6 +66,12 @@ public:
 
     bool IsLoggedIn() const { return !m_Token.empty(); }
     const std::string& Token() const { return m_Token; }
+    void SetSessionToken(std::string token) { m_Token = std::move(token); }
+    void ClearSession()
+    {
+        m_Token.clear();
+        m_CurrentUser = KlyroUser{};
+    }
     const KlyroUser& CurrentUser() const { return m_CurrentUser; }
     const std::vector<KlyroGame>& Games() const { return m_Games; }
 

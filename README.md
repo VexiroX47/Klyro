@@ -17,6 +17,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Roblox-style Klyro homepage with navigation, sidebar, recommended game cards, and click-to-launch games
 - Interactive desktop pages for messaging, friends, avatar colors, inventory and groups
 - Account system with login, signup, logout, profile, inventory, friends, groups, messages, economy, and game discovery API support
+- Windows sign-in sessions are encrypted with DPAPI and restored on the next launch
 - Calibri-compatible Carlito UI font bundled with the desktop client
 - Windows builds launch directly into the GUI without a command prompt window
 - Windows artifacts include a portable folder and a `Klyro-Setup.exe` NSIS installer

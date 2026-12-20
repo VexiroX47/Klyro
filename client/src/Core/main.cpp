@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -31,6 +32,7 @@
 #include "Scene/Raycast.h"
 #include "Scene/ViewModel.h"
 #include "Net/ApiClient.h"
+#include "Core/AuthSessionStore.h"
 
 struct CubeDef
 {
@@ -235,6 +237,64 @@ static int RunApp()
     bool backspaceWasDown = false;
     std::string authStatus = startupResult.ok ? "" : startupResult.message;
     bool authStatusIsError = !startupResult.ok;
+#ifdef _WIN32
+    std::string savedToken;
+    std::string sessionStoreError;
+    const AuthSessionLoadStatus sessionLoad =
+        LoadAuthSessionToken(apiUrl, savedToken, sessionStoreError);
+    if (sessionLoad == AuthSessionLoadStatus::Loaded)
+    {
+        api.SetSessionToken(std::move(savedToken));
+        const ApiResult sessionResult = api.FetchMe();
+        if (sessionResult.ok)
+        {
+            authScreen = false;
+            authStatus.clear();
+            authStatusIsError = false;
+        }
+        else if (sessionResult.status == 401)
+        {
+            api.ClearSession();
+            std::string deleteError;
+            if (!DeleteAuthSessionToken(deleteError))
+                std::cerr << deleteError << "\n";
+            authStatus = "Your saved sign-in expired; please sign in again";
+            authStatusIsError = false;
+        }
+        else
+        {
+            authStatus = sessionResult.message;
+            authStatusIsError = true;
+        }
+    }
+    else if (sessionLoad == AuthSessionLoadStatus::EndpointMismatch)
+    {
+        authStatus = "Your saved sign-in belongs to a different API";
+        authStatusIsError = false;
+    }
+    else if (sessionLoad == AuthSessionLoadStatus::Error)
+    {
+        authStatus = "Could not load your saved sign-in";
+        authStatusIsError = true;
+        std::cerr << sessionStoreError << "\n";
+    }
+#endif
+    auto saveAuthSession = [&]()
+    {
+        std::string error;
+        if (SaveAuthSessionToken(apiUrl, api.Token(), error))
+            return true;
+
+        authStatus = "Sign-in will not be remembered on this device";
+        authStatusIsError = true;
+        std::cerr << error << "\n";
+#ifdef _WIN32
+        const std::string notice =
+            "Sign-in succeeded, but Klyro could not remember it.\n" + error;
+        MessageBoxA(nullptr, notice.c_str(), "Klyro", MB_OK | MB_ICONWARNING);
+#endif
+        return false;
+    };
     bool key1WasDown = false;
     bool fireWasDown = false;
     bool keyRWasDown = false;
@@ -688,8 +748,10 @@ static int RunApp()
                         {
                             authScreen = false;
                             homeScreen = true;
-                            authStatus = "Signed in";
-                            authStatusIsError = false;
+                            const bool sessionSaved = saveAuthSession();
+                            authStatus = sessionSaved ? "Signed in" :
+                                "Sign-in will not be remembered on this device";
+                            authStatusIsError = !sessionSaved;
                             api.FetchGames();
                         }
                     }
@@ -701,8 +763,10 @@ static int RunApp()
                     {
                         authScreen = false;
                         homeScreen = true;
-                        authStatus = "Signed in";
-                        authStatusIsError = false;
+                        const bool sessionSaved = saveAuthSession();
+                        authStatus = sessionSaved ? "Signed in" :
+                            "Sign-in will not be remembered on this device";
+                        authStatusIsError = !sessionSaved;
                         api.FetchGames();
                     }
                 }
@@ -1068,12 +1132,18 @@ static int RunApp()
                     mousePosition.y >= logoutY &&
                     mousePosition.y <= logoutY + 40.0f)
                 {
-                    api.Logout();
+                    const ApiResult logoutResult = api.Logout();
+                    api.ClearSession();
+                    std::string deleteError;
+                    const bool tokenRemoved = DeleteAuthSessionToken(deleteError);
+                    if (!tokenRemoved)
+                        std::cerr << deleteError << "\n";
                     authScreen = true;
                     homeScreen = true;
                     loginPassword.clear();
-                    authStatus = "Signed out";
-                    authStatusIsError = false;
+                    authStatus = !tokenRemoved ? "Could not remove saved sign-in" :
+                        logoutResult.ok ? "Signed out" : "Signed out on this device";
+                    authStatusIsError = !tokenRemoved || !logoutResult.ok;
                 }
             }
 

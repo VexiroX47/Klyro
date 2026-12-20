@@ -69,6 +69,9 @@ target_link_libraries(klyro-client PRIVATE
     OpenSSL::SSL
     OpenSSL::Crypto
 )
+if(WIN32)
+    target_link_libraries(klyro-client PRIVATE Crypt32)
+endif()
 
 add_custom_command(TARGET klyro-client POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory

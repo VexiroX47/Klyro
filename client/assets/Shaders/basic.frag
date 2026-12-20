@@ -40,8 +40,18 @@ float shadowAmount(vec4 lightPosition)
         projection.y < 0.0 || projection.y > 1.0)
         return 0.0;
 
-    float closest = texture(shadowMap, projection.xy).r;
-    return projection.z - 0.002 > closest ? 1.0 : 0.0;
+    vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0));
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; ++x)
+    {
+        for (int y = -1; y <= 1; ++y)
+        {
+            float closest = texture(shadowMap, projection.xy +
+                                    vec2(float(x), float(y)) * texelSize).r;
+            shadow += projection.z - 0.002 > closest ? 1.0 : 0.0;
+        }
+    }
+    return shadow / 9.0;
 }
 
 void main()

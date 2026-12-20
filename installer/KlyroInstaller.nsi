@@ -220,6 +220,8 @@ Section "Uninstall"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir /r "$INSTDIR\assets"
     RMDir "$INSTDIR"
+    Delete "$APPDATA\Klyro\session.dat"
+    RMDir "$APPDATA\Klyro"
 
     Delete "$SMPROGRAMS\Klyro\Klyro.lnk"
     Delete "$SMPROGRAMS\Klyro\Uninstall Klyro.lnk"
