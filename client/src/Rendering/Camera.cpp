@@ -11,28 +11,41 @@ void Camera::Rotate(float deltaX, float deltaY)
     pitch = std::clamp(pitch, -89.0f, 89.0f);
 }
 
-void Camera::Zoom(float scrollDelta)
+void Camera::AddZoom(float scrollAmount)
 {
-    // Positive wheel movement zooms in; negative movement zooms out.
-    targetZoomDistance -= scrollDelta * zoomStep;
-    targetZoomDistance = std::clamp(targetZoomDistance, minZoomDistance, maxZoomDistance);
+    if (scrollAmount == 0.0f)
+    {
+        return;
+    }
+
+    // Positive wheel movement means scroll up, which moves the camera closer.
+    targetZoomDistance = std::clamp(
+        targetZoomDistance - scrollAmount * zoomStep,
+        minZoomDistance,
+        maxZoomDistance);
 }
 
-void Camera::Follow(const glm::vec3& target, float deltaTime)
+void Camera::UpdateZoom(float deltaTime)
 {
-    // Exponential smoothing keeps zoom movement consistent across frame rates.
-    const float blend = 1.0f - std::exp(-zoomSmoothness * std::max(deltaTime, 0.0f));
+    const float safeDeltaTime = std::max(0.0f, deltaTime);
+    const float blend = std::clamp(safeDeltaTime * zoomSmoothness, 0.0f, 1.0f);
     zoomDistance += (targetZoomDistance - zoomDistance) * blend;
-    zoomDistance = std::clamp(zoomDistance, minZoomDistance, maxZoomDistance);
 
-    // Place the camera behind the point it is looking at.
-    position = target - Forward() * zoomDistance;
+    if (std::abs(targetZoomDistance - zoomDistance) < 0.001f)
+    {
+        zoomDistance = targetZoomDistance;
+    }
+}
+
+float Camera::CurrentZoomDistance() const
+{
+    return zoomDistance;
 }
 
 glm::vec3 Camera::Forward() const
 {
-    float yawRad = glm::radians(yaw);
-    float pitchRad = glm::radians(pitch);
+    const float yawRad = glm::radians(yaw);
+    const float pitchRad = glm::radians(pitch);
     return glm::normalize(glm::vec3(
         std::cos(yawRad) * std::cos(pitchRad),
         std::sin(pitchRad),
