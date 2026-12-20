@@ -103,8 +103,10 @@ ApiResult ApiClient::Request(const char* method, const std::string& path,
         response.message = response.data["error"].get<std::string>();
     else if (response.data.is_object() && response.data.contains("message"))
         response.message = response.data["message"].get<std::string>();
+    else if (!response.ok)
+        response.message = "Request failed (HTTP " + std::to_string(response.status) + ")";
     else
-        response.message = response.ok ? "Success" : "Request failed";
+        response.message = "Success";
 
     return response;
 }
