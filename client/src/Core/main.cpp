@@ -2210,8 +2210,29 @@ static int RunApp()
         window.SwapBuffers();
     }
 
+       // ---- Clean shutdown: the X button, Alt+F4 and the menu's quit all end up here ----
+    window.SetCursorCaptured(false);
+
+    // 1. Let a game start that is still in flight finish.
     if (gameLaunchThread.joinable())
         gameLaunchThread.join();
+
+    // 2. Stop the anti-cheat while everything else is still alive.
+    try
+    {
+        antiCheat.Stop();
+    }
+    catch (const std::exception& failure)
+    {
+        std::cerr << "Anti-cheat shutdown failed: " << failure.what() << "\n";
+    }
+    catch (...)
+    {
+        std::cerr << "Anti-cheat shutdown failed\n";
+    }
+
+    // 3. Make sure the GPU is done before the GL objects are destroyed.
+    glFinish();
     return 0;
 }
 
