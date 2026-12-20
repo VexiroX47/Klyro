@@ -1,161 +1,40 @@
-#include "Window.h"
+#pragma once
 
-#include <glad/glad.h>   // must come before GLFW
-#include <GLFW/glfw3.h>
-#include <iostream>
+#include <glm/glm.hpp>
+#include <string>
 
-Window::Window(int width, int height, const char* title)
+struct GLFWwindow;
+
+class Window
 {
-    if (!glfwInit())
-    {
-        std::cerr << "Failed to start GLFW\n";
-        return;
-    }
+public:
+    Window(int width, int height, const char* title);
+    ~Window();
 
-    // Ask for modern openGL 3.3 and 4x anti-aliasing
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_SAMPLES, 4);
+    bool IsValid() const;
+    bool ShouldClose() const;
+    void Close();
+    void SwapBuffers();
+    void PollEvents();
 
-    m_Handle = glfwCreateWindow(width, height, title, nullptr, nullptr);
-    if (!m_Handle)
-    {
-        std::cerr << "Failed to create window\n";
-        glfwTerminate();
-        return;
-    }
+    bool IsKeyDown(int key) const;
+    bool IsMouseButtonDown(int button) const;
+    glm::vec2 GetMouseDelta();
+    float ConsumeScrollDelta();
+    void SetCursorCaptured(bool captured);
+    glm::vec2 GetMousePosition() const;
+    void AppendTypedText(unsigned int codepoint);
+    std::string ConsumeTypedText();
 
-    glfwMakeContextCurrent(m_Handle);
-    glfwSwapInterval(1); // vsync
-    glfwSetWindowUserPointer(m_Handle, this);
-    glfwSetCharCallback(m_Handle, [](GLFWwindow* handle, unsigned int codepoint)
-    {
-        if (auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle)))
-            window->AppendTypedText(codepoint);
-    });
+    int GetWidth() const;
+    int GetHeight() const;
+    float GetAspect() const;
 
-    glfwSetScrollCallback(m_Handle, [](GLFWwindow* handle, double xOffset, double yOffset)
-    {
-        (void)xOffset;
-        if (auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle)))
-            window->m_ScrollDelta += static_cast<float>(yOffset);
-    });
-
-    // this is to load the openGL functions
-    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
-    {
-        std::cerr << "Failed to load OpenGL functions\n";
-        glfwDestroyWindow(m_Handle);
-        m_Handle = nullptr;
-        return;
-    }
-
-    glEnable(GL_MULTISAMPLE);
-}
-
-Window::~Window()
-{
-    if (m_Handle)
-    {
-        glfwDestroyWindow(m_Handle);
-    }
-    glfwTerminate();
-}
-
-bool Window::IsValid() const { return m_Handle != nullptr; }
-bool Window::ShouldClose() const { return glfwWindowShouldClose(m_Handle); }
-void Window::Close() { glfwSetWindowShouldClose(m_Handle, GLFW_TRUE); }
-void Window::SwapBuffers() { glfwSwapBuffers(m_Handle); }
-void Window::PollEvents() { glfwPollEvents(); }
-
-bool Window::IsKeyDown(int key) const
-{
-    return glfwGetKey(m_Handle, key) == GLFW_PRESS;
-}
-
-float Window::ConsumeScrollDelta()
-{
-    const float delta = m_ScrollDelta;
-    m_ScrollDelta = 0.0f;
-    return delta;
-}
-
-glm::vec2 Window::GetMouseDelta()
-{
-    double x, y;
-    glfwGetCursorPos(m_Handle, &x, &y);
-
-    if (m_FirstMouse)
-    {
-        m_LastMouseX = x;
-        m_LastMouseY = y;
-        m_FirstMouse = false;
-    }
-
-    glm::vec2 delta(static_cast<float>(x - m_LastMouseX),
-                    static_cast<float>(y - m_LastMouseY));
-    m_LastMouseX = x;
-    m_LastMouseY = y;
-    return delta;
-}
-
-void Window::SetCursorCaptured(bool captured)
-{
-    glfwSetInputMode(m_Handle, GLFW_CURSOR,
-                     captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-    m_FirstMouse = true;
-}
-
-glm::vec2 Window::GetMousePosition() const
-{
-    double x, y;
-    glfwGetCursorPos(m_Handle, &x, &y);
-    int windowWidth, windowHeight;
-    int framebufferWidth, framebufferHeight;
-    glfwGetWindowSize(m_Handle, &windowWidth, &windowHeight);
-    glfwGetFramebufferSize(m_Handle, &framebufferWidth, &framebufferHeight);
-    if (windowWidth > 0)
-        x *= static_cast<double>(framebufferWidth) / windowWidth;
-    if (windowHeight > 0)
-        y *= static_cast<double>(framebufferHeight) / windowHeight;
-    return glm::vec2(static_cast<float>(x), static_cast<float>(y));
-}
-
-void Window::AppendTypedText(unsigned int codepoint)
-{
-    if (codepoint < 128)
-        m_TypedText.push_back(static_cast<char>(codepoint));
-}
-
-std::string Window::ConsumeTypedText()
-{
-    std::string text = std::move(m_TypedText);
-    m_TypedText.clear();
-    return text;
-}
-
-int Window::GetWidth() const
-{
-    int w, h;
-    glfwGetFramebufferSize(m_Handle, &w, &h);
-    return w;
-}
-
-int Window::GetHeight() const
-{
-    int w, h;
-    glfwGetFramebufferSize(m_Handle, &w, &h);
-    return h;
-}
-
-float Window::GetAspect() const
-{
-    int h = GetHeight();
-    return h > 0 ? static_cast<float>(GetWidth()) / static_cast<float>(h) : 1.0f;
-}
-
-bool Window::IsMouseButtonDown(int button) const
-{
-    return glfwGetMouseButton(m_Handle, button) == GLFW_PRESS;
-}
+private:
+    GLFWwindow* m_Handle = nullptr;
+    double m_LastMouseX = 0.0;
+    double m_LastMouseY = 0.0;
+    bool m_FirstMouse = true;
+    float m_ScrollDelta = 0.0f;
+    std::string m_TypedText;
+};
