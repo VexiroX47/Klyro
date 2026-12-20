@@ -32,6 +32,7 @@ public:
 
 private:
     GLFWwindow* m_Handle = nullptr;
+    bool m_OwnsGlfw = false;   // true once glfwInit() succeeded, so we know to glfwTerminate()
     double m_LastMouseX = 0.0;
     double m_LastMouseY = 0.0;
     bool m_FirstMouse = true;
