@@ -1380,6 +1380,8 @@ static int RunApp()
 
         // --- Pass 1: draw the world from the sun's point of view (depth only) ---
         glm::mat4 lightSpace = sunShadow.Update(player.position, sunDirection);
+        const float headAlpha = glm::smoothstep(
+            0.2f, 1.25f, player.camera.CurrentZoomDistance());
 
         shadowShader.Bind();
         shadowShader.SetMat4("lightSpaceMatrix", lightSpace);
@@ -1395,7 +1397,7 @@ static int RunApp()
         }
         if (!homeScreen)
         {
-            character.DrawDepth(shadowShader, *cube, player.position);
+            character.DrawDepth(shadowShader, *cube, player.position, headAlpha);
         }
         sunShadow.EndPass(screenWidth, screenHeight);
 
@@ -1449,7 +1451,7 @@ static int RunApp()
         }
         if (!homeScreen)
         {
-            character.Draw(shader, *cube, player.position);
+            character.Draw(shader, *cube, player.position, headAlpha);
         }
 
         // Bullet marks: small flat squares on the surface that was hit.

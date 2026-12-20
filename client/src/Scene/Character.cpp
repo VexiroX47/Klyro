@@ -4,6 +4,7 @@
 #include "Rendering/Mesh.h"
 #include "Rendering/Shader.h"
 
+#include <glad/glad.h>
 #include <algorithm>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
@@ -340,8 +341,9 @@ CharacterPose Character::BuildPose() const
 }
 
 std::array<Character::Part, Character::PartCount> Character::BuildParts(
-    const glm::vec3& feetPosition) const
+    const glm::vec3& feetPosition, float headAlpha) const
 {
+    headAlpha = std::clamp(headAlpha, 0.0f, 1.0f);
     const CharacterPose pose = BuildPose();
 
     // Squash & stretch around the feet, keeping volume roughly constant.
@@ -367,9 +369,10 @@ std::array<Character::Part, Character::PartCount> Character::BuildParts(
     std::array<Part, PartCount> parts{};
     std::size_t index = 0;
     auto add = [&](const glm::mat4& transform, const glm::vec3& color,
-                   float specStrength = 0.04f, float shininess = 16.0f)
+                   float specStrength = 0.04f, float shininess = 16.0f,
+                   float alpha = 1.0f)
     {
-        parts[index++] = { transform, color, specStrength, shininess };
+        parts[index++] = { transform, color, alpha, specStrength, shininess };
     };
 
     const glm::vec3 shirtColor(0.12f, 0.38f, 0.88f);
@@ -387,7 +390,8 @@ std::array<Character::Part, Character::PartCount> Character::BuildParts(
                           0.69f * (1.0f + 0.012f * b),
                           0.38f * (1.0f + 0.030f * b))),
         shirtColor, 0.06f, 20.0f);
-    add(MakeBox(neck, glm::vec3(0.0f, 0.225f, 0.0f), glm::vec3(0.45f)), skinColor, 0.02f, 10.0f);
+    add(MakeBox(neck, glm::vec3(0.0f, 0.225f, 0.0f), glm::vec3(0.45f)),
+        skinColor, 0.02f, 10.0f, headAlpha);
 
     // Arms hang from the shoulders.
     const glm::vec3 armSize(0.25f, 0.65f, 0.31f);
@@ -422,12 +426,14 @@ std::array<Character::Part, Character::PartCount> Character::BuildParts(
     // Face on the front (-Z) of the head: blinking eyes and a mouth that opens when airborne.
     const float eyeScale = 1.0f - 0.85f * BlinkAmount(m_Time);
     add(MakeBox(neck, glm::vec3(-0.105f, 0.275f, -0.231f),
-                glm::vec3(0.055f, 0.065f * eyeScale, 0.025f)), faceColor, 0.0f, 4.0f);
+                glm::vec3(0.055f, 0.065f * eyeScale, 0.025f)),
+        faceColor, 0.0f, 4.0f, headAlpha);
     add(MakeBox(neck, glm::vec3(0.105f, 0.275f, -0.231f),
-                glm::vec3(0.055f, 0.065f * eyeScale, 0.025f)), faceColor, 0.0f, 4.0f);
+                glm::vec3(0.055f, 0.065f * eyeScale, 0.025f)),
+        faceColor, 0.0f, 4.0f, headAlpha);
     add(MakeBox(neck, glm::vec3(0.0f, 0.135f - 0.035f * pose.mouthOpen, -0.232f),
                 glm::vec3(0.14f - 0.04f * pose.mouthOpen, 0.028f + 0.07f * pose.mouthOpen, 0.025f)),
-        faceColor, 0.0f, 4.0f);
+        faceColor, 0.0f, 4.0f, headAlpha);
 
     // Collar.
     add(MakeBox(spine, glm::vec3(0.0f, 0.70f, -0.005f),
@@ -436,25 +442,51 @@ std::array<Character::Part, Character::PartCount> Character::BuildParts(
     return parts;
 }
 
-void Character::Draw(Shader& shader, Mesh& cube, const glm::vec3& feetPosition) const
+void Character::Draw(Shader& shader, Mesh& cube, const glm::vec3& feetPosition,
+                     float headAlpha) const
 {
-    for (const Part& part : BuildParts(feetPosition))
+    const auto parts = BuildParts(feetPosition, headAlpha);
+    auto drawPart = [&](const Part& part)
     {
         Material material;
         material.color = part.color;
+        material.alpha = part.alpha;
         material.specStrength = part.specStrength;
         material.shininess = part.shininess;
         material.Apply(shader);
 
         shader.SetMat4("model", part.transform);
         cube.Draw();
+    };
+
+    for (const Part& part : parts)
+    {
+        if (part.alpha >= 1.0f)
+            drawPart(part);
+    }
+
+    if (headAlpha > 0.0f && headAlpha < 1.0f)
+    {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        for (const Part& part : parts)
+        {
+            if (part.alpha < 1.0f)
+                drawPart(part);
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
     }
 }
 
-void Character::DrawDepth(Shader& shader, Mesh& cube, const glm::vec3& feetPosition) const
+void Character::DrawDepth(Shader& shader, Mesh& cube, const glm::vec3& feetPosition,
+                          float headAlpha) const
 {
-    for (const Part& part : BuildParts(feetPosition))
+    for (const Part& part : BuildParts(feetPosition, headAlpha))
     {
+        if (part.alpha < 0.5f)
+            continue;
         shader.SetMat4("model", part.transform);
         cube.Draw();
     }

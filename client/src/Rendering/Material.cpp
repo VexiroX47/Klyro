@@ -4,6 +4,7 @@
 void Material::Apply(const Shader& shader) const
 {
     shader.SetVec3("color", color);
+    shader.SetFloat("alpha", alpha);
     shader.SetFloat("specStrength", specStrength);
     shader.SetFloat("shininess", shininess);
     shader.SetFloat("checker", checker);

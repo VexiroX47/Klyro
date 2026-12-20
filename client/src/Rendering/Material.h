@@ -10,6 +10,7 @@ class Shader;
 struct Material
 {
     glm::vec3 color{0.8f};       // tint
+    float alpha = 1.0f;
     float specStrength = 0.1f;
     float shininess = 16.0f;
     float checker = 0.0f;        // 1 = world-space checker pattern 

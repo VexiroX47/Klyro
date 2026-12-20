@@ -15,7 +15,7 @@ public:
     // UpdateZoom() eases the camera towards it so zooming feels smooth.
     float zoomDistance = 7.0f;
     float targetZoomDistance = 7.0f;
-    float minZoomDistance = 2.0f;
+    float minZoomDistance = 0.0f;
     float maxZoomDistance = 16.0f;
     float zoomStep = 1.25f;
     float zoomSmoothness = 12.0f;

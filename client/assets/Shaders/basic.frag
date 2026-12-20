@@ -17,6 +17,7 @@ uniform float fogDensity;
 uniform float fill;
 
 uniform vec3 color;
+uniform float alpha;
 uniform float specStrength;
 uniform float shininess;
 uniform float checker;
@@ -77,5 +78,5 @@ void main()
     float fog = 1.0 - exp(-fogDensity * fogDensity * distanceToCamera * distanceToCamera);
     lit = mix(lit, fogColor, clamp(fog, 0.0, 1.0));
 
-    FragColor = vec4(lit, 1.0);
+    FragColor = vec4(lit, alpha);
 }

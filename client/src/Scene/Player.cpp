@@ -60,10 +60,9 @@ void Player::Update(const PlayerInput& input, float deltaTime, const std::vector
         onGround = true;
     }
 
-    // Keep the camera looking at the upper body while placing it behind the player.
     // Forward() is the direction the camera looks; subtracting it places the camera behind.
     camera.UpdateZoom(deltaTime);
-    const glm::vec3 focus = position + glm::vec3(0.0f, eyeHeight * 0.90f, 0.0f);
+    const glm::vec3 focus = position + glm::vec3(0.0f, eyeHeight, 0.0f);
     constexpr float cameraRadius = 0.2f;
     const glm::vec3 cameraDirection = -camera.Forward();
     const RayHit obstruction = Raycast(
