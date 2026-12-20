@@ -16,7 +16,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - OpenGL 3D desktop client with first-person controls
 - Roblox-style Klyro homepage with navigation, sidebar, recommended game cards, and click-to-launch games
 - Interactive desktop pages for messaging, friends, avatar colors, inventory and groups
-- Localhost account system with login, signup, logout, profile, inventory, friends, groups, messages, economy, and game discovery API support
+- Account system with login, signup, logout, profile, inventory, friends, groups, messages, economy, and game discovery API support
 - Calibri-compatible Carlito UI font bundled with the desktop client
 - Windows builds launch directly into the GUI without a command prompt window
 - Windows artifacts include a portable folder and a `Klyro-Setup.exe` NSIS installer
@@ -36,12 +36,11 @@ cmake --build build/server -j
 
 ### Windows client
 
-The client uses the local account backend at `localhost:8080`; start the backend before signing in or creating an account.
-
-Check backend connectivity with:
+The client uses the deployed API at `https://klyro.whisk918.workers.dev` by default. To use a local backend during development, set `KLYRO_API_URL` before launching:
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8080/health
+$env:KLYRO_API_URL="http://127.0.0.1:8080"
+.\build\client\klyro-client.exe
 ```
 
 Install CMake, Visual C++, and vcpkg. With vcpkg as an environment-wide toolchain:
@@ -129,10 +128,10 @@ npm run deploy
 
 Apply pending migrations to existing databases before deploying releases that add migrations.
 
-The desktop client can use the deployed Worker by setting `KLYRO_API_URL` before launch:
+The desktop client defaults to the deployed Worker. Set `KLYRO_API_URL` before launch to override the API endpoint:
 
 ```powershell
-$env:KLYRO_API_URL="https://klyro.whisk918.workers.dev"
+$env:KLYRO_API_URL="https://your-worker.example.workers.dev"
 .\klyro-client.exe
 ```
 
