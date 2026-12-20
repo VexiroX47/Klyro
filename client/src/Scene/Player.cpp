@@ -59,7 +59,11 @@ void Player::Update(const PlayerInput& input, float deltaTime, const std::vector
         onGround = true;
     }
 
-    camera.Follow(position + glm::vec3(0.0f, eyeHeight, 0.0f), deltaTime);
+    // Keep the camera looking at the upper body while placing it behind the player.
+    // Forward() is the direction the camera looks; subtracting it places the camera behind.
+    camera.UpdateZoom(deltaTime);
+    const glm::vec3 focus = position + glm::vec3(0.0f, eyeHeight * 0.90f, 0.0f);
+    camera.position = focus - camera.Forward() * camera.CurrentZoomDistance();
 }
 
 void Player::MoveAxis(int axis, float amount, const std::vector<Box>& colliders)
