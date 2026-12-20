@@ -28,6 +28,7 @@
 #include "Rendering/Sky.h"
 #include "Rendering/Hud.h"
 #include "Scene/Player.h"
+#include "Scene/Character.h"
 #include "Scene/Gun.h"
 #include "Scene/Raycast.h"
 #include "Scene/ViewModel.h"
@@ -215,6 +216,7 @@ static int RunApp()
     ViewModel viewModel(assetDir, "gun.glb");
 
     Player player;
+    Character character;
     player.position = glm::vec3(0.0f, 0.0f, 9.0f);
     player.camera.pitch = 0.0f;   // start looking straight ahead so the sun is in view
     window.SetCursorCaptured(false);
@@ -405,13 +407,13 @@ static int RunApp()
         lastTime = now;
 
         window.PollEvents();
+        const float scrollDelta = window.ConsumeScrollDelta();
 
         const int screenWidth = window.GetWidth();
         const int screenHeight = window.GetHeight();
 
         glm::vec2 mousePosition = window.GetMousePosition();
         glm::vec2 mouseDelta = window.GetMouseDelta();
-        float scrollDelta = window.ConsumeScrollDelta();
         bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
         bool mousePressed = mouseDown && !mouseWasDown;
         mouseWasDown = mouseDown;
@@ -642,13 +644,14 @@ static int RunApp()
             if (cursorCaptured)
             {
                 input.look = mouseDelta;
-                if (!chatOpen && scrollDelta != 0.0f)
-                {
-                    player.camera.Zoom(scrollDelta);
-                }
+            }
+            if (!chatOpen)
+            {
+                player.camera.AddZoom(scrollDelta);
             }
 
             player.Update(input, deltaTime, colliders);
+            character.Update(player.velocity, deltaTime, player.onGround);
             viewModel.Update(deltaTime, input.look);
 
             bool keyR = window.IsKeyDown(GLFW_KEY_R);
@@ -1194,6 +1197,10 @@ static int RunApp()
         {
             model->DrawDepth(shadowShader, modelTransform);
         }
+        if (!homeScreen)
+        {
+            character.DrawDepth(shadowShader, *cube, player.position);
+        }
         sunShadow.EndPass(screenWidth, screenHeight);
 
         // --- Pass 2: the sky first, then the world on top ---
@@ -1244,6 +1251,10 @@ static int RunApp()
         {
             model->Draw(shader, modelTransform);
         }
+        if (!homeScreen)
+        {
+            character.Draw(shader, *cube, player.position);
+        }
 
         // Bullet marks: small flat squares on the surface that was hit.
         // They glow orange for a moment, then fade to dark scorch marks.
@@ -1268,7 +1279,7 @@ static int RunApp()
         }
 
         // The gun and the hands holding it, drawn last and on top
-        if (gun.Raised() > 0.01f)
+        if (gun.Raised() > 0.01f && player.camera.CurrentZoomDistance() <= 2.15f)
         {
             viewModel.Draw(shader, view, gun, bob, *cube);
         }

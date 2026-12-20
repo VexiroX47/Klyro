@@ -1,8 +1,9 @@
 #include "Window.h"
 
-#include <glad/glad.h>   // must come before GLFW
+#include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include <iostream>
+#include <utility>
 
 Window::Window(int width, int height, const char* title)
 {
@@ -12,7 +13,6 @@ Window::Window(int width, int height, const char* title)
         return;
     }
 
-    // Ask for modern OpenGL 3.3 and 8x anti-aliasing
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -27,7 +27,7 @@ Window::Window(int width, int height, const char* title)
     }
 
     glfwMakeContextCurrent(m_Handle);
-    glfwSwapInterval(1); // vsync
+    glfwSwapInterval(1);
     glfwSetWindowUserPointer(m_Handle, this);
     glfwSetCharCallback(m_Handle, [](GLFWwindow* handle, unsigned int codepoint)
     {
@@ -40,7 +40,6 @@ Window::Window(int width, int height, const char* title)
             window->m_ScrollDelta += static_cast<float>(yOffset);
     });
 
-    // this is to load the openGL functions
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
     {
         std::cerr << "Failed to load OpenGL functions\n";
@@ -63,9 +62,7 @@ Window::Window(int width, int height, const char* title)
 Window::~Window()
 {
     if (m_Handle)
-    {
         glfwDestroyWindow(m_Handle);
-    }
     glfwTerminate();
 }
 
@@ -143,22 +140,22 @@ std::string Window::ConsumeTypedText()
 
 int Window::GetWidth() const
 {
-    int w, h;
-    glfwGetFramebufferSize(m_Handle, &w, &h);
-    return w;
+    int width, height;
+    glfwGetFramebufferSize(m_Handle, &width, &height);
+    return width;
 }
 
 int Window::GetHeight() const
 {
-    int w, h;
-    glfwGetFramebufferSize(m_Handle, &w, &h);
-    return h;
+    int width, height;
+    glfwGetFramebufferSize(m_Handle, &width, &height);
+    return height;
 }
 
 float Window::GetAspect() const
 {
-    int h = GetHeight();
-    return h > 0 ? static_cast<float>(GetWidth()) / static_cast<float>(h) : 1.0f;
+    const int height = GetHeight();
+    return height > 0 ? static_cast<float>(GetWidth()) / static_cast<float>(height) : 1.0f;
 }
 
 bool Window::IsMouseButtonDown(int button) const
