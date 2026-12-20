@@ -38,6 +38,7 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
         }
         if (reportDeviceIdentifier)
             ReportDeviceIdentifier();
+        m_running.store(true, std::memory_order_release);
         return true;
     }
     if (!m_api.IsLoggedIn())
@@ -117,9 +118,11 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
         }
         EvidenceLocker::SetDetectionCallback(nullptr);
         s_activeRuntime.store(nullptr);
+        m_running.store(false, std::memory_order_release);
         return false;
     }
 
+    m_running.store(true, std::memory_order_release);
     return true;
 #else
     (void)gameId;
@@ -142,6 +145,7 @@ void UltimateAntiCheatRuntime::SetGameId(long long gameId)
 void UltimateAntiCheatRuntime::Stop()
 {
 #ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+    m_running.store(false, std::memory_order_release);
     if (!m_antiCheat && !m_reportThread.joinable())
         return;
 
@@ -167,7 +171,7 @@ void UltimateAntiCheatRuntime::Stop()
 bool UltimateAntiCheatRuntime::IsRunning() const
 {
 #ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
-    return m_antiCheat != nullptr;
+    return m_running.load(std::memory_order_acquire);
 #else
     return false;
 #endif

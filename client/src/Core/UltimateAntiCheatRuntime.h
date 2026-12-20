@@ -5,6 +5,7 @@
 #include <mutex>
 #include <memory>
 #include <string>
+#include <atomic>
 
 #ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
 #include "../../ThirdParty/UltimateAntiCheat/Common/DetectionFlags.hpp"
@@ -38,6 +39,7 @@ private:
     std::string m_lastError;
 
 #ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+    std::atomic<bool> m_running{false};
     static std::atomic<UltimateAntiCheatRuntime*> s_activeRuntime;
     static void OnDetection(DetectionFlags flag);
     static const char* EventTypeForFlag(DetectionFlags flag);

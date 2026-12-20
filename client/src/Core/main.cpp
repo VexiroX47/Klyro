@@ -8,7 +8,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <exception>
+#include <mutex>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -345,30 +349,15 @@ static int RunApp()
     bool reportDeviceIdentifier = false;
     long long pendingGameId = 0;
 #endif
+    std::thread gameLaunchThread;
+    std::mutex gameLaunchMutex;
+    bool gameLaunchPending = false;
+    bool gameLaunchComplete = false;
+    bool gameLaunchSucceeded = false;
+    std::string gameLaunchError;
 
-    auto launchGame = [&](long long gameId, bool includeDeviceIdentifier)
+    auto enterGame = [&]()
     {
-        if (gameId > 0)
-        {
-            ApiResult visitResult = api.VisitGame(gameId);
-            if (!visitResult.ok)
-            {
-                pageStatus = visitResult.message;
-                pageStatusIsError = true;
-                return false;
-            }
-        }
-#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
-        std::string antiCheatStartError;
-        if (!antiCheat.Start(gameId, includeDeviceIdentifier, antiCheatStartError))
-        {
-            pageStatus = "Anti-cheat could not start: " + antiCheatStartError;
-            pageStatusIsError = true;
-            return false;
-        }
-#else
-        (void)includeDeviceIdentifier;
-#endif
         player.position = glm::vec3(0.0f, 0.0f, 9.0f);
         player.velocity = glm::vec3(0.0f);
         player.camera.pitch = 0.0f;
@@ -378,6 +367,53 @@ static int RunApp()
         menuOpen = false;
         chatOpen = false;
         fireSuppress = true;
+    };
+
+    auto launchGame = [&](long long gameId, bool includeDeviceIdentifier)
+    {
+        if (gameLaunchPending)
+            return false;
+
+        gameLaunchPending = true;
+        pageStatus = "Starting game...";
+        pageStatusIsError = false;
+        try
+        {
+            gameLaunchThread = std::thread([&, gameId, includeDeviceIdentifier]()
+            {
+                bool succeeded = false;
+                std::string error;
+                try
+                {
+                    if (gameId > 0)
+                    {
+                        const ApiResult visitResult = api.VisitGame(gameId);
+                        if (!visitResult.ok)
+                            error = visitResult.message;
+                    }
+                    if (error.empty() &&
+                        !antiCheat.Start(gameId, includeDeviceIdentifier, error))
+                        error = "Anti-cheat could not start: " + error;
+                    succeeded = error.empty();
+                }
+                catch (const std::exception& failure)
+                {
+                    error = std::string("Could not start the game: ") + failure.what();
+                }
+
+                std::lock_guard<std::mutex> lock(gameLaunchMutex);
+                gameLaunchSucceeded = succeeded;
+                gameLaunchError = std::move(error);
+                gameLaunchComplete = true;
+            });
+        }
+        catch (const std::system_error& failure)
+        {
+            gameLaunchPending = false;
+            pageStatus = std::string("Could not start the game: ") + failure.what();
+            pageStatusIsError = true;
+            return false;
+        }
         return true;
     };
 
@@ -457,8 +493,35 @@ static int RunApp()
 
     while (!window.ShouldClose())
     {
+        bool launchComplete = false;
+        bool launchSucceeded = false;
+        std::string launchError;
+        {
+            std::lock_guard<std::mutex> lock(gameLaunchMutex);
+            if (gameLaunchComplete)
+            {
+                launchComplete = true;
+                launchSucceeded = gameLaunchSucceeded;
+                launchError = std::move(gameLaunchError);
+                gameLaunchComplete = false;
+            }
+        }
+        if (launchComplete)
+        {
+            if (gameLaunchThread.joinable())
+                gameLaunchThread.join();
+            gameLaunchPending = false;
+            if (launchSucceeded)
+                enterGame();
+            else
+            {
+                pageStatus = launchError;
+                pageStatusIsError = true;
+            }
+        }
+
 #ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
-        if (homeScreen && antiCheat.IsRunning())
+        if (homeScreen && !gameLaunchPending && antiCheat.IsRunning())
             antiCheat.SetGameId(0);
 
         const std::string antiCheatError = antiCheat.TakeError();
@@ -494,6 +557,8 @@ static int RunApp()
         bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
         bool mousePressed = mouseDown && !mouseWasDown;
         mouseWasDown = mouseDown;
+        if (gameLaunchPending)
+            mousePressed = false;
         if (!mouseDown)
         {
             fireSuppress = false;
@@ -2143,6 +2208,8 @@ static int RunApp()
         window.SwapBuffers();
     }
 
+    if (gameLaunchThread.joinable())
+        gameLaunchThread.join();
     return 0;
 }
 
