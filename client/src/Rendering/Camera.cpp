@@ -11,6 +11,24 @@ void Camera::Rotate(float deltaX, float deltaY)
     pitch = std::clamp(pitch, -89.0f, 89.0f);
 }
 
+void Camera::Zoom(float scrollDelta)
+{
+    // Positive wheel movement zooms in; negative movement zooms out.
+    targetZoomDistance -= scrollDelta * zoomStep;
+    targetZoomDistance = std::clamp(targetZoomDistance, minZoomDistance, maxZoomDistance);
+}
+
+void Camera::Follow(const glm::vec3& target, float deltaTime)
+{
+    // Exponential smoothing keeps zoom movement consistent across frame rates.
+    const float blend = 1.0f - std::exp(-zoomSmoothness * std::max(deltaTime, 0.0f));
+    zoomDistance += (targetZoomDistance - zoomDistance) * blend;
+    zoomDistance = std::clamp(zoomDistance, minZoomDistance, maxZoomDistance);
+
+    // Place the camera behind the point it is looking at.
+    position = target - Forward() * zoomDistance;
+}
+
 glm::vec3 Camera::Forward() const
 {
     float yawRad = glm::radians(yaw);
