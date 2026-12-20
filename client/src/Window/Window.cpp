@@ -34,8 +34,10 @@ Window::Window(int width, int height, const char* title)
         if (auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle)))
             window->AppendTypedText(codepoint);
     });
-    glfwSetScrollCallback(m_Handle, [](GLFWwindow* handle, double, double yOffset)
+
+    glfwSetScrollCallback(m_Handle, [](GLFWwindow* handle, double xOffset, double yOffset)
     {
+        (void)xOffset;
         if (auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle)))
             window->m_ScrollDelta += static_cast<float>(yOffset);
     });
@@ -72,6 +74,13 @@ bool Window::IsKeyDown(int key) const
     return glfwGetKey(m_Handle, key) == GLFW_PRESS;
 }
 
+float Window::ConsumeScrollDelta()
+{
+    const float delta = m_ScrollDelta;
+    m_ScrollDelta = 0.0f;
+    return delta;
+}
+
 glm::vec2 Window::GetMouseDelta()
 {
     double x, y;
@@ -88,13 +97,6 @@ glm::vec2 Window::GetMouseDelta()
                     static_cast<float>(y - m_LastMouseY));
     m_LastMouseX = x;
     m_LastMouseY = y;
-    return delta;
-}
-
-float Window::ConsumeScrollDelta()
-{
-    float delta = m_ScrollDelta;
-    m_ScrollDelta = 0.0f;
     return delta;
 }
 
