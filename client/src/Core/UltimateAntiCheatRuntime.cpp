@@ -21,7 +21,13 @@ UltimateAntiCheatRuntime::UltimateAntiCheatRuntime(ApiClient& api)
 
 UltimateAntiCheatRuntime::~UltimateAntiCheatRuntime()
 {
-    Stop();
+    try
+    {
+        Stop();
+    }
+    catch (...)
+    {
+    }
 }
 
 bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifier,
@@ -149,22 +155,32 @@ void UltimateAntiCheatRuntime::Stop()
     if (!m_antiCheat && !m_reportThread.joinable())
         return;
 
-    if (m_antiCheat)
-    {
-        m_antiCheat->Destroy();
-        m_antiCheat.reset();
-    }
-
+    // 1. Stop receiving detections first. Tearing the anti-cheat down can trip its own
+    //    checks, and those callbacks must not reach a runtime that is shutting down.
     EvidenceLocker::SetDetectionCallback(nullptr);
     s_activeRuntime.store(nullptr);
 
+    // 2. Stop and join the report thread before anything it uses goes away.
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_stopReporter = true;
     }
-    m_queueChanged.notify_one();
+    m_queueChanged.notify_all();
     if (m_reportThread.joinable())
         m_reportThread.join();
+
+    // 3. Finally destroy the anti-cheat itself.
+    if (m_antiCheat)
+    {
+        try
+        {
+            m_antiCheat->Destroy();
+        }
+        catch (...)
+        {
+        }
+        m_antiCheat.reset();
+    }
 #endif
 }
 
