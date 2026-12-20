@@ -621,6 +621,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     switch (message)
     {
     case WM_CREATE:
+    {
         CreateText(window, L"KLYRO", 35, 115, 205, 48, 0, g_titleFont);
         CreateText(window, L"DESKTOP CLIENT", 38, 164, 200, 24, 0, g_bodyFont);
         CreateText(window, L"Your games, friends, and account.", 38, 247, 205, 44, 0, g_smallFont);
@@ -677,6 +678,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             }
         }
         return 0;
+    }
 
     case WM_COMMAND:
         if (LOWORD(wParam) == kBrowseButton)
