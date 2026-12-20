@@ -21,9 +21,20 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\vcpkg-binary-cache
+          key: ${{ runner.os }}-vcpkg-x64-windows-static-${{ hashFiles('.github/workflows/client.yml', 'client/CMakeLists.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-vcpkg-x64-windows-static-
+
       - name: Install client dependencies
         shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-binary-cache
         run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           & C:\vcpkg\vcpkg.exe install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static "cpp-httplib[openssl,brotli]:x64-windows-static" nlohmann-json:x64-windows-static openssl:x64-windows-static
           choco install nsis -y --no-progress
 

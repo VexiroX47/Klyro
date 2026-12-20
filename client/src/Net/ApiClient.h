@@ -56,8 +56,8 @@ public:
     ApiResult CreateGroup(const std::string& name, const std::string& description);
     ApiResult JoinGroup(long long groupId);
     ApiResult FetchMessages(const std::string& channel = "global");
-    ApiResult SendMessage(const std::string& body, const std::string& channel = "global",
-                          long long recipientId = 0);
+    ApiResult SendChatMessage(const std::string& body, const std::string& channel = "global",
+                              long long recipientId = 0);
     ApiResult FetchEconomy();
     ApiResult UpdateProfile(const std::string& displayName, const std::string& bio);
     ApiResult UpdateAvatarColor(const std::string& color);

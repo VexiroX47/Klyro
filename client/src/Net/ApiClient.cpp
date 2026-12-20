@@ -246,8 +246,8 @@ ApiResult ApiClient::FetchMessages(const std::string& channel)
                    {}, true);
 }
 
-ApiResult ApiClient::SendMessage(const std::string& body, const std::string& channel,
-                                 long long recipientId)
+ApiResult ApiClient::SendChatMessage(const std::string& body, const std::string& channel,
+                                     long long recipientId)
 {
     nlohmann::json payload = {{"body", body}, {"channel", channel}};
     if (recipientId > 0)

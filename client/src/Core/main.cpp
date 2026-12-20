@@ -825,7 +825,7 @@ static int RunApp()
                          mousePosition.y >= inputY && mousePosition.y <= inputY + 42.0f &&
                          !messageInput.empty())
                 {
-                    ApiResult result = api.SendMessage(
+                    ApiResult result = api.SendChatMessage(
                         messageInput,
                         selectedMessageFriend == 0 ? "global" : "direct",
                         selectedMessageFriend);
