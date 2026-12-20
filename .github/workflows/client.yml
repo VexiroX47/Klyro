@@ -36,7 +36,6 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           & C:\vcpkg\vcpkg.exe install glfw3:x64-windows-static glm:x64-windows-static cgltf:x64-windows-static stb:x64-windows-static "cpp-httplib[openssl,brotli]:x64-windows-static" nlohmann-json:x64-windows-static openssl:x64-windows-static
-          choco install nsis -y --no-progress
 
       - name: Configure and build
         shell: pwsh
@@ -51,29 +50,6 @@ jobs:
           $configure = 'cmake -S client -B build/client -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake'
           $build = 'cmake --build build/client --config Release'
           cmd.exe /d /c "`"$vsDevCmd`" -arch=x64 -host_arch=x64 && $configure && $build"
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-
-      - name: Build Klyro installer
-        shell: pwsh
-        run: |
-          $clientExecutable = Get-ChildItem build/client -Filter klyro-client.exe -Recurse |
-            Where-Object { $_.FullName -notlike "*\package\*" } |
-            Select-Object -First 1
-          if (-not $clientExecutable) {
-            throw "klyro-client.exe was not produced"
-          }
-          $outDir = (Resolve-Path build/client).Path
-          $destination = Join-Path $outDir "klyro-client.exe"
-          if ([string]::Compare($clientExecutable.FullName, $destination, $true) -ne 0) {
-            Copy-Item $clientExecutable.FullName $destination -Force
-          }
-          if (-not (Test-Path -LiteralPath $destination)) {
-            throw "klyro-client.exe could not be placed at $destination"
-          }
-          $assetDir = (Resolve-Path client/assets).Path
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DOUTDIR=$outDir" "/DEXEPATH=$destination" "/DASSETDIR=$assetDir" "/DVERSION=1.0.0" installer/KlyroInstaller.nsi
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }

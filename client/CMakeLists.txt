@@ -154,3 +154,8 @@ install(TARGETS klyro-client RUNTIME DESTINATION bin)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets"
     DESTINATION bin
 )
+
+if(WIN32)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../installer"
+        "${CMAKE_CURRENT_BINARY_DIR}/installer")
+endif()

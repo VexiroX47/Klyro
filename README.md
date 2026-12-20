@@ -22,7 +22,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Windows sign-in sessions are encrypted with DPAPI and restored on the next launch
 - Calibri-compatible Carlito UI font bundled with the desktop client
 - Windows builds launch directly into the GUI without a command prompt window
-- Windows artifacts include a portable folder and a `Klyro-Setup.exe` NSIS installer
+- Windows artifacts include a portable folder and a native, self-contained `Klyro-Setup.exe` installer
 - CMake builds for the backend and Windows client
 
 ## Build
@@ -69,13 +69,7 @@ cmake --build build/client --config Release
 .\build\client\klyro-client.exe
 ```
 
-Create the branded Windows installer after the build:
-
-```powershell
-& "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DOUTDIR=$((Resolve-Path build/client).Path)" "/DVERSION=1.0.0" installer/KlyroInstaller.nsi
-```
-
-The setup uses a Klyro-branded wizard, solid LZMA compression, a selectable install location, and an optional desktop shortcut.
+The Windows CMake build also produces `build/client/Klyro-Setup.exe`, a native Klyro installer that embeds the client and its assets. It offers a selectable install location, optional shortcuts, per-user installation, and an uninstall entry without an external installer framework.
 
 The client loads assets from `client/assets`. Create that directory and add the expected `Shaders`, `Models`, and `Textures` folders when running custom assets.
 

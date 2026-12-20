@@ -1,0 +1,32 @@
+#include <windows.h>
+#include "resource.h"
+
+IDR_KLYRO_PAYLOAD RCDATA "@KLYRO_PAYLOAD_PATH@"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @KLYRO_VERSION_RC@
+ PRODUCTVERSION @KLYRO_VERSION_RC@
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Klyro\0"
+            VALUE "FileDescription", "Klyro Desktop Setup\0"
+            VALUE "FileVersion", "@KlyroClient_VERSION@\0"
+            VALUE "InternalName", "Klyro-Setup\0"
+            VALUE "OriginalFilename", "Klyro-Setup.exe\0"
+            VALUE "ProductName", "Klyro\0"
+            VALUE "ProductVersion", "@KlyroClient_VERSION@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
