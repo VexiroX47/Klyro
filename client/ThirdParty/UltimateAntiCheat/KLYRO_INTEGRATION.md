@@ -21,8 +21,10 @@ reporting without disabling detection-event reports.
 UAC's APC patch and runtime barrier protections activate on the first protected
 game launch and remain in effect until the client exits because these upstream
 changes cannot be safely reversed; detection monitoring also remains active
-until exit. The TLS callback's thread-start patch remains disabled because it
-runs before game launch and uses an undocumented Windows stack offset.
+until exit. Win32k system-call blocking is disabled because the GLFW/OpenGL
+client requires those Windows GUI calls. The TLS callback's thread-start patch
+remains disabled because it runs before game launch and uses an undocumented
+Windows stack offset.
 
 The client uses UAC under AGPL-3.0. Preserve this attribution and license, and
 provide the corresponding source for distributed builds. The Klyro source is

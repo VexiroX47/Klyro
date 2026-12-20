@@ -80,7 +80,7 @@ Error Preventions::DeployBarrier()
 
 #if _WIN32_WINNT >= 0x0602 //minimum windows 8 for SetMitigation routines
     //third parameter (dynamic code) set to true -> prevents VirtualProtect from succeeding on .text sections of loaded/signed modules. while this can be very useful, it breaks our TLS callback protections since we patch over the first byte of new thread's execution addresses
-    Preventions::EnableProcessMitigations(true, true, false, true, true); 
+    Preventions::EnableProcessMitigations(true, true, false, true, false);
 #endif
 
     return retError;
