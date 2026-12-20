@@ -11,17 +11,20 @@ public:
     float fov = 70.0f;
     float mouseSensitivity = 0.1f;
 
-    // Camera distance is smoothed toward targetZoomDistance.
-    float zoomDistance = 6.0f;
-    float targetZoomDistance = 6.0f;
-    float minZoomDistance = 0.0f;
+    // Third-person camera distance. The wheel changes the target distance;
+    // UpdateZoom() eases the camera towards it so zooming feels smooth.
+    float zoomDistance = 7.0f;
+    float targetZoomDistance = 7.0f;
+    float minZoomDistance = 2.0f;
     float maxZoomDistance = 16.0f;
     float zoomStep = 1.25f;
     float zoomSmoothness = 12.0f;
 
     void Rotate(float deltaX, float deltaY);
-    void Zoom(float scrollDelta);
-    void Follow(const glm::vec3& target, float deltaTime);
+    void AddZoom(float scrollAmount);
+    void UpdateZoom(float deltaTime);
+    float CurrentZoomDistance() const;
+
     glm::vec3 Forward() const;
     glm::mat4 GetView() const;
     glm::mat4 GetProjection(float aspect) const;
