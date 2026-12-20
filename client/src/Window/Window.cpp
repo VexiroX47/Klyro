@@ -12,6 +12,7 @@ Window::Window(int width, int height, const char* title)
         std::cerr << "Failed to start GLFW\n";
         return;
     }
+    m_OwnsGlfw = true;
 
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -23,12 +24,20 @@ Window::Window(int width, int height, const char* title)
     {
         std::cerr << "Failed to create window\n";
         glfwTerminate();
+        m_OwnsGlfw = false;
         return;
     }
 
     glfwMakeContextCurrent(m_Handle);
     glfwSwapInterval(1);
     glfwSetWindowUserPointer(m_Handle, this);
+    // The window's X button (and Alt+F4) raise this event. Give the cursor back and
+    // tell the main loop to stop; everything is then shut down in order after the loop.
+    glfwSetWindowCloseCallback(m_Handle, [](GLFWwindow* handle)
+    {
+        glfwSetInputMode(handle, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        glfwSetWindowShouldClose(handle, GLFW_TRUE);
+    });
     glfwSetCharCallback(m_Handle, [](GLFWwindow* handle, unsigned int codepoint)
     {
         if (auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle)))
@@ -62,13 +71,22 @@ Window::Window(int width, int height, const char* title)
 Window::~Window()
 {
     if (m_Handle)
+    {
+        // No callback may run into a half-destroyed Window.
+        glfwSetWindowCloseCallback(m_Handle, nullptr);
+        glfwSetCharCallback(m_Handle, nullptr);
+        glfwSetScrollCallback(m_Handle, nullptr);
+        glfwSetWindowUserPointer(m_Handle, nullptr);
         glfwDestroyWindow(m_Handle);
-    glfwTerminate();
+        m_Handle = nullptr;
+    }
+    if (m_OwnsGlfw)
+        glfwTerminate();
 }
 
 bool Window::IsValid() const { return m_Handle != nullptr; }
-bool Window::ShouldClose() const { return glfwWindowShouldClose(m_Handle); }
-void Window::Close() { glfwSetWindowShouldClose(m_Handle, GLFW_TRUE); }
+bool Window::ShouldClose() const { return !m_Handle || glfwWindowShouldClose(m_Handle); }
+void Window::Close() { if (m_Handle) glfwSetWindowShouldClose(m_Handle, GLFW_TRUE); }
 void Window::SwapBuffers() { glfwSwapBuffers(m_Handle); }
 void Window::PollEvents() { glfwPollEvents(); }
 
