@@ -193,7 +193,7 @@ static int RunApp()
     const char* configuredApiUrl = std::getenv("KLYRO_API_URL");
     const std::string apiUrl = configuredApiUrl
         ? configuredApiUrl
-        : "https://klyro.whisk918.workers.dev";
+        : "https://klyro.lineddots.workers.dev";
     ApiClient api(apiUrl, apiUrl.rfind("https://", 0) == 0 ? 443 : 8080);
     klyro::UltimateAntiCheatRuntime antiCheat(api);
     ApiResult startupResult = api.FetchGames();
