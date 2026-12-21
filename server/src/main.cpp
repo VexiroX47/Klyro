@@ -171,6 +171,17 @@ bool valid_text(const std::string& value, size_t max, bool allow_empty = true) {
     return true;
 }
 
+bool valid_single_line_text(const std::string& value, size_t max,
+                            bool allow_empty = true) {
+    if (!valid_text(value, max, allow_empty))
+        return false;
+    if (value.find('\n') != std::string::npos ||
+        value.find('\r') != std::string::npos ||
+        value.find('\t') != std::string::npos)
+        return false;
+    return std::find(value.begin(), value.end(), '\x7f') == value.end();
+}
+
 bool valid_display_name(const std::string& value) {
     if (!valid_text(value, 50, false))
         return false;
@@ -180,6 +191,59 @@ bool valid_display_name(const std::string& value) {
     for (unsigned char c : value) {
         if (c < 0x20 || c == 0x7f)
             return false;
+    }
+    return true;
+}
+
+bool valid_studio_vector(const json& value, double minimum, double maximum) {
+    if (!value.is_array() || value.size() != 3)
+        return false;
+    for (const json& component : value) {
+        if (!component.is_number())
+            return false;
+        const double number = component.get<double>();
+        if (!std::isfinite(number) || number < minimum || number > maximum)
+            return false;
+    }
+    return true;
+}
+
+bool valid_studio_text(const std::string& value, size_t max,
+                       bool allow_empty = true) {
+    return valid_text(value, max, allow_empty) &&
+           std::find(value.begin(), value.end(), '\x7f') == value.end();
+}
+
+bool valid_studio_project(const json& project) {
+    if (!project.is_object() || !project.contains("version") ||
+        !project["version"].is_number_integer() || project["version"] != 1 ||
+        !project.contains("name") || !project["name"].is_string() ||
+        !project.contains("script") || !project["script"].is_string() ||
+        !project.contains("parts") || !project["parts"].is_array() ||
+        !valid_single_line_text(project["name"].get<std::string>(), 80, false) ||
+        !valid_studio_text(project["script"].get<std::string>(), 16384) ||
+        (project.contains("description") &&
+         (!project["description"].is_string() ||
+          !valid_studio_text(project["description"].get<std::string>(), 2000))) ||
+        project["parts"].size() > 256)
+        return false;
+
+    std::vector<std::string> names;
+    for (const json& part : project["parts"]) {
+        if (!part.is_object() || !part.contains("name") ||
+            !part["name"].is_string() ||
+            !valid_single_line_text(part["name"].get<std::string>(), 48, false) ||
+            !part.contains("position") || !part.contains("size") ||
+            !part.contains("rotation") || !part.contains("color") ||
+            !valid_studio_vector(part["position"], -10000.0, 10000.0) ||
+            !valid_studio_vector(part["size"], 0.05, 1000.0) ||
+            !valid_studio_vector(part["rotation"], -36000.0, 36000.0) ||
+            !valid_studio_vector(part["color"], 0.0, 1.0))
+            return false;
+        const std::string name = part["name"].get<std::string>();
+        if (std::find(names.begin(), names.end(), name) != names.end())
+            return false;
+        names.push_back(name);
     }
     return true;
 }
@@ -269,6 +333,12 @@ void initialize_database(const std::string& path) {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS game_projects (
+            game_id INTEGER PRIMARY KEY,
+            project_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS assets (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -750,7 +820,7 @@ int main(int argc, char** argv) {
         response.set_header("Referrer-Policy", "no-referrer");
         response.set_header("Access-Control-Allow-Origin", "*");
         response.set_header("Access-Control-Allow-Headers", "Authorization, Content-Type");
-        response.set_header("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
+        response.set_header("Access-Control-Allow-Methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS");
         if (request.method == "OPTIONS") {
             response.status = 204;
             return httplib::Server::HandlerResponse::Handled;
@@ -1203,6 +1273,104 @@ int main(int argc, char** argv) {
         success(response, game, 201);
     });
 
+    server->Get(R"(/api/v1/games/(\d+)/project)",
+        [](const httplib::Request& request, httplib::Response& response) {
+            AuthUser auth;
+            if (!require_auth(request, response, auth))
+                return;
+            const long long id = std::stoll(request.matches[1]);
+            std::lock_guard<std::mutex> lock(database_mutex);
+            sqlite3_stmt* game = prepare(
+                "SELECT owner_id, is_private FROM games WHERE id=?");
+            sqlite3_bind_int64(game, 1, id);
+            if (sqlite3_step(game) != SQLITE_ROW) {
+                sqlite3_finalize(game);
+                error(response, 404, "Game not found");
+                return;
+            }
+            const long long owner_id = sqlite3_column_int64(game, 0);
+            const bool is_private = sqlite3_column_int(game, 1) != 0;
+            sqlite3_finalize(game);
+            if (is_private && auth.id != owner_id && auth.role != "admin") {
+                error(response, 404, "Game not found");
+                return;
+            }
+
+            sqlite3_stmt* project = prepare(
+                "SELECT project_json, updated_at FROM game_projects WHERE game_id=?");
+            sqlite3_bind_int64(project, 1, id);
+            if (sqlite3_step(project) != SQLITE_ROW) {
+                sqlite3_finalize(project);
+                error(response, 404, "Game project not found");
+                return;
+            }
+            const auto* project_text = reinterpret_cast<const char*>(
+                sqlite3_column_text(project, 0));
+            const std::string serialized = project_text ? project_text : "";
+            const auto* updated_text = reinterpret_cast<const char*>(
+                sqlite3_column_text(project, 1));
+            const std::string updated_at = updated_text ? updated_text : "";
+            sqlite3_finalize(project);
+            const json project_json = json::parse(serialized, nullptr, false);
+            if (project_json.is_discarded()) {
+                error(response, 500, "Stored game project is invalid");
+                return;
+            }
+            success(response, {{"project", project_json}, {"updatedAt", updated_at}});
+        });
+
+    server->Put(R"(/api/v1/games/(\d+)/project)",
+        [](const httplib::Request& request, httplib::Response& response) {
+            AuthUser auth;
+            if (!require_auth(request, response, auth))
+                return;
+            if (request.body.size() > 262144) {
+                error(response, 413, "Studio project exceeds the 256 KB limit");
+                return;
+            }
+            const long long id = std::stoll(request.matches[1]);
+            json body;
+            try { body = json::parse(request.body); }
+            catch (...) { error(response, 400, "Invalid JSON"); return; }
+            if (!body.is_object() || !body.contains("project") ||
+                !valid_studio_project(body["project"])) {
+                error(response, 400, "Invalid Studio project");
+                return;
+            }
+
+            std::lock_guard<std::mutex> lock(database_mutex);
+            sqlite3_stmt* game = prepare(
+                "SELECT owner_id FROM games WHERE id=?");
+            sqlite3_bind_int64(game, 1, id);
+            if (sqlite3_step(game) != SQLITE_ROW) {
+                sqlite3_finalize(game);
+                error(response, 404, "Game not found");
+                return;
+            }
+            const long long owner_id = sqlite3_column_int64(game, 0);
+            sqlite3_finalize(game);
+            if (auth.id != owner_id && auth.role != "admin") {
+                error(response, 403, "Cannot edit this game");
+                return;
+            }
+
+            sqlite3_stmt* save = prepare(
+                "INSERT INTO game_projects(game_id, project_json, updated_at) VALUES(?, ?, ?) "
+                "ON CONFLICT(game_id) DO UPDATE SET project_json=excluded.project_json, "
+                "updated_at=excluded.updated_at");
+            sqlite3_bind_int64(save, 1, id);
+            bind_text(save, 2, body["project"].dump());
+            const std::string updated_at = now_iso();
+            bind_text(save, 3, updated_at);
+            if (sqlite3_step(save) != SQLITE_DONE) {
+                sqlite3_finalize(save);
+                error(response, 500, "Could not save Studio project");
+                return;
+            }
+            sqlite3_finalize(save);
+            success(response, {{"message", "Project saved"}, {"updatedAt", updated_at}});
+        });
+
     server->Get(R"(/api/v1/games/(\d+))", [](const httplib::Request& request, httplib::Response& response) {
         AuthUser auth;
         if (!require_auth(request, response, auth))
@@ -1229,6 +1397,58 @@ int main(int argc, char** argv) {
         sqlite3_finalize(stmt);
         success(response, game);
     });
+
+    server->Patch(R"(/api/v1/games/(\d+))",
+        [](const httplib::Request& request, httplib::Response& response) {
+            AuthUser auth;
+            if (!require_auth(request, response, auth))
+                return;
+            json body;
+            try { body = json::parse(request.body); }
+            catch (...) { error(response, 400, "Invalid JSON"); return; }
+            if (!body.is_object() || !body.contains("name") ||
+                !body["name"].is_string() ||
+                !valid_text(body["name"].get<std::string>(), 100, false) ||
+                (body.contains("description") &&
+                 (!body["description"].is_string() ||
+                  !valid_text(body["description"].get<std::string>(), 2000)))) {
+                error(response, 400, "Invalid game fields");
+                return;
+            }
+
+            const long long id = std::stoll(request.matches[1]);
+            std::lock_guard<std::mutex> lock(database_mutex);
+            sqlite3_stmt* owner = prepare(
+                "SELECT owner_id FROM games WHERE id=?");
+            sqlite3_bind_int64(owner, 1, id);
+            if (sqlite3_step(owner) != SQLITE_ROW) {
+                sqlite3_finalize(owner);
+                error(response, 404, "Game not found");
+                return;
+            }
+            const long long owner_id = sqlite3_column_int64(owner, 0);
+            sqlite3_finalize(owner);
+            if (auth.id != owner_id && auth.role != "admin") {
+                error(response, 403, "Cannot edit this game");
+                return;
+            }
+
+            sqlite3_stmt* update = prepare(
+                "UPDATE games SET name=?, description=?, updated_at=? WHERE id=?");
+            bind_text(update, 1, body["name"].get<std::string>());
+            bind_text(update, 2, body.value("description", ""));
+            const std::string updated_at = now_iso();
+            bind_text(update, 3, updated_at);
+            sqlite3_bind_int64(update, 4, id);
+            if (sqlite3_step(update) != SQLITE_DONE) {
+                sqlite3_finalize(update);
+                error(response, 500, "Could not update game");
+                return;
+            }
+            sqlite3_finalize(update);
+            success(response, {{"message", "Game updated"},
+                               {"updatedAt", updated_at}});
+        });
 
     server->Post(R"(/api/v1/games/(\d+)/visit)", [](const httplib::Request& request, httplib::Response& response) {
         AuthUser auth;

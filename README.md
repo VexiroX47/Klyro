@@ -17,6 +17,8 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Worker-compatible local C++ and Cloudflare Worker REST APIs
 - SQLite persistence
 - OpenGL 3D desktop client with first-person controls
+- Integrated Studio editor for scene parts, transforms, local/cloud projects, and play-testing
+- KlyroScript, a bounded Lua-inspired language for building and changing scene parts
 - Roblox-style Klyro homepage with navigation, sidebar, recommended game cards, and click-to-launch games
 - Interactive desktop pages for messaging, friends, avatar colors, inventory and groups
 - Account system with login, signup, logout, profile, inventory, friends, groups, messages, economy, and game discovery API support
@@ -81,7 +83,8 @@ The client loads assets from `client/assets`. Create that directory and add the 
 | Health/docs | `GET /health`, `GET /api/v1` |
 | Authentication | `POST /api/v1/auth/signup`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/logout-all`, `POST /api/v1/auth/change-password` |
 | Users | `GET /api/v1/users`, `GET/PATCH /api/v1/users/:id`, `GET /api/v1/users/me` |
-| Games | `GET/POST /api/v1/games`, `GET/DELETE /api/v1/games/:id`, `POST /api/v1/games/:id/visit`, `POST /api/v1/games/:id/join`, `POST /api/v1/games/:id/sync`, `POST /api/v1/games/:id/leave` |
+| Games | `GET/POST /api/v1/games`, `GET/PATCH/DELETE /api/v1/games/:id`, `POST /api/v1/games/:id/visit`, `POST /api/v1/games/:id/join`, `POST /api/v1/games/:id/sync`, `POST /api/v1/games/:id/leave` |
+| Studio projects | `GET/PUT /api/v1/games/:id/project` |
 | Assets | `GET/POST /api/v1/assets`, `POST /api/v1/assets/:id/upload`, `POST /api/v1/assets/:id/purchase`, `GET /assets/:key` |
 | Friends | `GET /api/v1/friends`, `GET /api/v1/friends/requests`, `POST /api/v1/friends/:id`, `POST /api/v1/friends/:id/accept` |
 | Groups | `GET/POST /api/v1/groups`, `POST /api/v1/groups/:id/join` |
@@ -159,6 +162,39 @@ Authorization: Bearer <token>
 
 Profile updates accept `avatarColor` values `blue`, `purple`, `green`, or `red`.
 
+## Klyro Studio
+
+Open **STUDIO** from the client sidebar to edit a project. The top-down X/Z scene
+view supports adding and deleting parts, selecting and dragging them, and
+adjusting position, size, Y rotation, and color in Properties. Explorer scrolls
+through the scene parts. Project files are saved under
+`Documents/KlyroStudio` as `.klyro.json` files. **PUBLISH** creates or updates a
+server-hosted Studio game; **LOAD CLOUD** reloads its saved scene. Use **CREATE
+> MY GAMES > EDIT** to open an owned published Studio project.
+
+**PLAY TEST** runs a local preview until the project is published. For a
+published project, it saves the current scene and starts a shared multiplayer
+room. All players load the same saved scene and run its deterministic startup
+script locally; the room service synchronizes player presence and positions,
+not scene edits or authoritative physics.
+
+KlyroScript has a deliberately small, non-Turing-complete command set. Scripts
+run locally with statement, part-count, output, and input-size limits; they have
+no filesystem, network, or operating-system access:
+
+```text
+print("Welcome")
+part("Platform", 0, 0, 0, 8, 1, 8)
+move("Platform", 2, 0, 0)
+resize("Platform", 10, 1, 8)
+rotate("Platform", 0, 15, 0)
+color("Platform", 0.2, 0.7, 0.4)
+```
+
+`print` takes one string. `part` takes a name, position (x/y/z), and size
+(x/y/z); `move`, `resize`, `rotate`, and `color` take a part name followed by
+three numbers. Lines beginning with `--` are comments.
+
 ## Cloudflare Workers deployment
 
 The primary deployment is now Cloudflare Workers with D1 SQLite and R2 object storage.
@@ -200,6 +236,9 @@ npm run deploy
 ```
 
 Apply pending migrations to existing databases before deploying releases that add migrations.
+Studio project storage is introduced by migration `0006_game_projects.sql`; apply
+it to the remote D1 database before deploying a Worker that serves Studio projects.
+The local C++ backend creates its project table automatically on startup.
 
 The desktop client defaults to the deployed Worker. Set `KLYRO_API_URL` before launch to override the API endpoint:
 

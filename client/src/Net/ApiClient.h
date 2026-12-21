@@ -47,6 +47,10 @@ public:
     ApiResult FetchMe();
     ApiResult FetchGames();
     ApiResult DeleteGame(long long gameId);
+    ApiResult UpdateGame(long long gameId, const std::string& name,
+                         const std::string& description);
+    ApiResult FetchGameProject(long long gameId);
+    ApiResult SaveGameProject(long long gameId, const nlohmann::json& project);
     ApiResult VisitGame(long long gameId);
     ApiResult JoinGame(long long gameId);
     ApiResult SyncGame(long long gameId, float x, float y, float z, float yaw);

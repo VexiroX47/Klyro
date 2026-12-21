@@ -42,6 +42,8 @@
 #include "Net/ApiClient.h"
 #include "Core/AuthSessionStore.h"
 #include "Core/UltimateAntiCheatRuntime.h"
+#include "Studio/StudioProject.h"
+#include "Studio/KlyroScript.h"
 
 // A mark left on a surface where a bullet hit
 struct Impact
@@ -56,12 +58,16 @@ struct WorldBlock
     glm::vec3 position;
     glm::vec3 size;
     glm::vec3 color;
+    glm::vec3 rotation{0.0f};
 };
 
 static glm::mat4 BlockMatrix(const WorldBlock& block)
 {
     glm::mat4 matrix = glm::translate(
         glm::mat4(1.0f), block.position + glm::vec3(0.0f, block.size.y * 0.5f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(block.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(block.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(block.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
     return glm::scale(matrix, block.size);
 }
 
@@ -253,6 +259,34 @@ static int RunApp()
         }
         return glm::vec3(0.0f, 0.0f, 9.0f);
     };
+    auto buildStudioWorld = [&](const StudioProject& project)
+    {
+        gameBlocks.clear();
+        colliders.clear();
+        blockSandboxMode = false;
+        glm::vec3 spawn(0.0f, 0.0f, 9.0f);
+        bool hasSpawn = false;
+        for (const StudioPart& part : project.parts)
+        {
+            const glm::vec3 blockPosition =
+                part.position - glm::vec3(0.0f, part.size.y * 0.5f, 0.0f);
+            addGameBlock(blockPosition, part.size, part.color);
+            gameBlocks.back().rotation = part.rotation;
+
+            const glm::vec3 half = part.size * 0.5f;
+            colliders.back() = {
+                {blockPosition.x - half.x, blockPosition.y, blockPosition.z - half.z},
+                {blockPosition.x + half.x, blockPosition.y + part.size.y,
+                 blockPosition.z + half.z},
+            };
+            if (!hasSpawn && (part.name == "SpawnPlatform" || part.name == "Spawn"))
+            {
+                spawn = part.position + glm::vec3(0.0f, part.size.y * 0.5f, 0.0f);
+                hasSpawn = true;
+            }
+        }
+        return spawn;
+    };
 
     // The gun and the hands holding it (Assets\Models\gun.glb)
     ViewModel viewModel(assetDir, "gun.glb");
@@ -366,6 +400,12 @@ static int RunApp()
     std::string gameNameInput;
     std::string gameDescriptionInput;
     int pageTextField = -1;
+    StudioProject studioProject = CreateDefaultStudioProject();
+    int studioSelectedPart = 0;
+    int studioExplorerScroll = 0;
+    int studioScriptScroll = 0;
+    bool studioDraggingPart = false;
+    std::string studioScriptOutput;
     long long selectedMessageFriend = 0;
     bool marketplaceSelected = false;
     std::string pageStatus;
@@ -404,6 +444,7 @@ static int RunApp()
     std::string gameLaunchError;
     std::string gameLaunchGenre;
     nlohmann::json gameLaunchResponse = nlohmann::json::object();
+    nlohmann::json gameLaunchProject = nlohmann::json::object();
     long long gameLaunchGameId = 0;
     std::thread multiplayerThread;
     std::atomic<bool> multiplayerStop{true};
@@ -567,23 +608,62 @@ static int RunApp()
                 bool succeeded = false;
                 std::string error;
                 nlohmann::json joinResponse = nlohmann::json::object();
+                nlohmann::json projectResponse = nlohmann::json::object();
                 bool joined = false;
                 try
                 {
-                    const ApiResult joinResult = api.JoinGame(gameId);
-                    joined = joinResult.ok;
-                    if (!joinResult.ok)
+                    if (genre == "Studio")
                     {
-                        error = joinResult.message;
+                        const ApiResult projectResult = api.FetchGameProject(gameId);
+                        if (!projectResult.ok)
+                        {
+                            error = projectResult.message;
+                        }
+                        else if (!projectResult.data.is_object() ||
+                                 !projectResult.data.contains("project"))
+                        {
+                            error = "The server returned invalid Studio project data";
+                        }
+                        else
+                        {
+                            StudioProject project;
+                            if (!StudioProject::FromJson(
+                                    projectResult.data["project"], project, error))
+                            {
+                                error = "The server returned an invalid Studio project: " + error;
+                            }
+                            else
+                            {
+                                project.publishedGameId = gameId;
+                                const KlyroScriptResult scriptResult =
+                                    RunKlyroScript(project);
+                                if (!scriptResult.ok)
+                                    error = "KlyroScript error: " + scriptResult.error;
+                                else
+                                    projectResponse = project.ToJson();
+                            }
+                        }
                     }
-                    else if (!joinResult.data.is_object() ||
-                             !joinResult.data.contains("players") ||
-                             !joinResult.data["players"].is_array())
+
+                    if (error.empty())
                     {
-                        error = "The server returned invalid game room data";
+                        const ApiResult joinResult = api.JoinGame(gameId);
+                        joined = joinResult.ok;
+                        if (!joinResult.ok)
+                        {
+                            error = joinResult.message;
+                        }
+                        else if (!joinResult.data.is_object() ||
+                                 !joinResult.data.contains("players") ||
+                                 !joinResult.data["players"].is_array())
+                        {
+                            error = "The server returned invalid game room data";
+                        }
+                        else
+                        {
+                            joinResponse = joinResult.data;
+                        }
                     }
-                    else
-                        joinResponse = joinResult.data;
                     if (error.empty() &&
                         !antiCheat.Start(gameId, includeDeviceIdentifier, error))
                         error = "Anti-cheat could not start: " + error;
@@ -604,6 +684,7 @@ static int RunApp()
                 gameLaunchSucceeded = succeeded;
                 gameLaunchError = std::move(error);
                 gameLaunchResponse = std::move(joinResponse);
+                gameLaunchProject = std::move(projectResponse);
                 gameLaunchGameId = gameId;
                 gameLaunchGenre = genre;
                 gameLaunchComplete = true;
@@ -644,6 +725,71 @@ static int RunApp()
         }
         pageStatus = "Game published to the server";
         pageStatusIsError = false;
+        return true;
+    };
+
+    auto publishStudioProject = [&]()
+    {
+        bool createdGame = false;
+        long long gameId = studioProject.publishedGameId;
+        if (gameId <= 0)
+        {
+            const ApiResult createResult = api.CreateGame(
+                studioProject.name, studioProject.description, "Studio");
+            if (!createResult.ok)
+            {
+                pageStatus = createResult.message;
+                pageStatusIsError = true;
+                return false;
+            }
+            if (!createResult.data.is_object() ||
+                !createResult.data.contains("id") ||
+                !createResult.data["id"].is_number_integer() ||
+                createResult.data["id"].get<long long>() <= 0)
+            {
+                pageStatus = "The server created a game but returned an invalid game ID";
+                pageStatusIsError = true;
+                return false;
+            }
+            gameId = createResult.data["id"].get<long long>();
+            studioProject.publishedGameId = gameId;
+            createdGame = true;
+        }
+
+        const ApiResult saveResult = api.SaveGameProject(gameId, studioProject.ToJson());
+        if (!saveResult.ok)
+        {
+            pageStatus = "Could not save the game project: " + saveResult.message;
+            if (createdGame)
+            {
+                const ApiResult deleteResult = api.DeleteGame(gameId);
+                if (deleteResult.ok)
+                    studioProject.publishedGameId = 0;
+                else
+                    pageStatus += "; the empty game could not be removed: " +
+                        deleteResult.message;
+            }
+            pageStatusIsError = true;
+            return false;
+        }
+
+        const ApiResult updateResult = api.UpdateGame(
+            gameId, studioProject.name, studioProject.description);
+        if (!updateResult.ok)
+        {
+            pageStatus = "Project saved, but the game listing could not be updated: " +
+                updateResult.message;
+            pageStatusIsError = true;
+            return false;
+        }
+
+        const ApiResult gamesResult = api.FetchGames();
+        gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+        pageStatus = gamesResult.ok
+            ? "Studio game published and saved to the server"
+            : "Studio game saved, but the catalog could not be refreshed: " +
+                  gamesResult.message;
+        pageStatusIsError = !gamesResult.ok;
         return true;
     };
 
@@ -728,6 +874,7 @@ static int RunApp()
         std::string launchError;
         std::string launchGenre;
         nlohmann::json launchResponse = nlohmann::json::object();
+        nlohmann::json launchProject = nlohmann::json::object();
         long long launchGameId = 0;
         {
             std::lock_guard<std::mutex> lock(gameLaunchMutex);
@@ -738,6 +885,7 @@ static int RunApp()
                 launchError = std::move(gameLaunchError);
                 launchGenre = std::move(gameLaunchGenre);
                 launchResponse = std::move(gameLaunchResponse);
+                launchProject = std::move(gameLaunchProject);
                 launchGameId = gameLaunchGameId;
                 gameLaunchComplete = false;
             }
@@ -749,19 +897,52 @@ static int RunApp()
             gameLaunchPending = false;
             if (launchSucceeded)
             {
-                activeGameId = launchGameId;
-                activeGameGenre = launchGenre;
-                enterGame(buildGameWorld(activeGameGenre));
-                character.SetShirtColor(AvatarColor(api.CurrentUser().avatarColor));
+                bool sceneReady = true;
+                std::string sceneError;
+                glm::vec3 spawn;
+                if (launchGenre == "Studio")
                 {
-                    std::lock_guard<std::mutex> lock(multiplayerMutex);
-                    multiplayerPosition = player.position;
-                    multiplayerYaw = 0.0f;
-                    multiplayerSnapshot = launchResponse["players"];
-                    multiplayerError.clear();
+                    StudioProject launchedProject;
+                    if (!StudioProject::FromJson(launchProject, launchedProject, sceneError))
+                    {
+                        sceneReady = false;
+                    }
+                    else
+                    {
+                        launchedProject.publishedGameId = launchGameId;
+                        studioProject = std::move(launchedProject);
+                        spawn = buildStudioWorld(studioProject);
+                    }
                 }
-                if (!startMultiplayer(activeGameId))
-                    homeScreen = true;
+                else
+                {
+                    spawn = buildGameWorld(launchGenre);
+                }
+
+                if (!sceneReady)
+                {
+                    const ApiResult leaveResult = api.LeaveGame(launchGameId);
+                    pageStatus = "Could not load the game scene: " + sceneError;
+                    if (!leaveResult.ok)
+                        pageStatus += "; could not leave game server: " + leaveResult.message;
+                    pageStatusIsError = true;
+                }
+                else
+                {
+                    activeGameId = launchGameId;
+                    activeGameGenre = launchGenre;
+                    enterGame(spawn);
+                    character.SetShirtColor(AvatarColor(api.CurrentUser().avatarColor));
+                    {
+                        std::lock_guard<std::mutex> lock(multiplayerMutex);
+                        multiplayerPosition = player.position;
+                        multiplayerYaw = 0.0f;
+                        multiplayerSnapshot = launchResponse["players"];
+                        multiplayerError.clear();
+                    }
+                    if (!startMultiplayer(activeGameId))
+                        homeScreen = true;
+                }
             }
             else
             {
@@ -917,6 +1098,7 @@ static int RunApp()
         // --- "/" or Enter opens chat; Enter while typing sends the message ---
         bool slashDown = window.IsKeyDown(GLFW_KEY_SLASH);
         bool enterDown = window.IsKeyDown(GLFW_KEY_ENTER);
+        const bool enterPressed = enterDown && !enterWasDown;
         bool openedChatThisFrame = false;
         if (!homeScreen && !menuOpen)
         {
@@ -951,6 +1133,14 @@ static int RunApp()
                 chatInput.clear();
                 chatOpen = false;
             }
+        }
+        if (homeScreen && activePage == 10 && pageTextField == 7 &&
+            enterPressed && studioProject.script.size() < 16384)
+        {
+            studioProject.script.push_back('\n');
+            const int lineCount = 1 + static_cast<int>(std::count(
+                studioProject.script.begin(), studioProject.script.end(), '\n'));
+            studioScriptScroll = std::max(0, lineCount - 4);
         }
         slashWasDown = slashDown;
         enterWasDown = enterDown;
@@ -1080,6 +1270,8 @@ static int RunApp()
                 case 3: field = &groupDescriptionInput; break;
                 case 4: field = &gameNameInput; break;
                 case 5: field = &gameDescriptionInput; break;
+                case 6: field = &studioProject.name; break;
+                case 7: field = &studioProject.script; break;
                 default: break;
                 }
                 if (field)
@@ -1092,7 +1284,9 @@ static int RunApp()
                     const size_t maxLength = pageTextField == 0 ? 4000 :
                                              pageTextField == 1 ? 32 :
                                              pageTextField == 2 || pageTextField == 4 ? 100 :
-                                             pageTextField == 3 || pageTextField == 5 ? 2000 : 0;
+                                             pageTextField == 3 || pageTextField == 5 ? 2000 :
+                                             pageTextField == 6 ? 80 :
+                                             pageTextField == 7 ? 16384 : 0;
                     if (field->size() > maxLength)
                         field->resize(maxLength);
                 }
@@ -1125,6 +1319,8 @@ static int RunApp()
                 case 3: field = &groupDescriptionInput; break;
                 case 4: field = &gameNameInput; break;
                 case 5: field = &gameDescriptionInput; break;
+                case 6: field = &studioProject.name; break;
+                case 7: field = &studioProject.script; break;
                 default: break;
                 }
                 if (field && !field->empty())
@@ -1132,6 +1328,13 @@ static int RunApp()
             }
         }
         backspaceWasDown = backspaceDown;
+        if (homeScreen && activePage == 10)
+        {
+            const int lineCount = 1 + static_cast<int>(std::count(
+                studioProject.script.begin(), studioProject.script.end(), '\n'));
+            studioScriptScroll = std::clamp(
+                studioScriptScroll, 0, std::max(0, lineCount - 4));
+        }
 
         const bool shiftDown =
             window.IsKeyDown(GLFW_KEY_LEFT_SHIFT) ||
@@ -1483,6 +1686,49 @@ static int RunApp()
         const float cardWidth = (contentWidth - cardGap * (cardColumns - 1)) / cardColumns;
         const float cardStartX = sidebarWidth + contentMargin;
         const float cardStartY = 180.0f;
+        const float studioToolbarX = cardStartX + 16.0f;
+        const float studioToolbarY = 145.0f;
+        const float studioToolbarGap = 8.0f;
+        const float studioToolbarButtonWidth =
+            (contentWidth - 32.0f - studioToolbarGap * 7.0f) / 8.0f;
+        const float studioViewportX = cardStartX + 16.0f;
+        const float studioViewportY = 190.0f;
+        const float studioViewportWidth =
+            std::max(180.0f, std::min(contentWidth * 0.60f, contentWidth - 230.0f));
+        const float studioViewportHeight = 300.0f;
+        const float studioRightX = studioViewportX + studioViewportWidth + 12.0f;
+        const float studioRightWidth =
+            std::max(180.0f, cardStartX + contentWidth - 16.0f - studioRightX);
+        const float studioScriptX = studioViewportX;
+        const float studioScriptY = 510.0f;
+        const float studioScriptWidth = contentWidth - 32.0f;
+        const float studioScriptHeight = std::max(
+            96.0f, std::min(128.0f, static_cast<float>(screenHeight) - 610.0f));
+        if (homeScreen && activePage == 10 && scrollDelta != 0.0f &&
+            mousePosition.x >= studioRightX &&
+            mousePosition.x <= studioRightX + studioRightWidth &&
+            mousePosition.y >= studioViewportY &&
+            mousePosition.y <= studioViewportY + 100.0f)
+        {
+            const int maximumScroll = std::max(
+                0, static_cast<int>(studioProject.parts.size()) - 4);
+            studioExplorerScroll = std::clamp(
+                studioExplorerScroll + (scrollDelta > 0.0f ? -1 : 1),
+                0, maximumScroll);
+        }
+        if (homeScreen && activePage == 10 && scrollDelta != 0.0f &&
+            mousePosition.x >= studioScriptX &&
+            mousePosition.x <= studioScriptX + studioScriptWidth &&
+            mousePosition.y >= studioScriptY &&
+            mousePosition.y <= studioScriptY + studioScriptHeight)
+        {
+            const int lineCount = 1 + static_cast<int>(std::count(
+                studioProject.script.begin(), studioProject.script.end(), '\n'));
+            const int maximumScroll = std::max(0, lineCount - 4);
+            studioScriptScroll = std::clamp(
+                studioScriptScroll + (scrollDelta > 0.0f ? -1 : 1),
+                0, maximumScroll);
+        }
 
         const glm::vec3 gameColors[] = {
             glm::vec3(0.32f, 0.48f, 0.95f),
@@ -1551,19 +1797,26 @@ static int RunApp()
                     activePage = 9;
                     pageTextField = -1;
                 }
+                else if (mousePosition.x >= 590.0f && mousePosition.x <= 670.0f)
+                {
+                    activePage = 10;
+                    pageTextField = -1;
+                    pageStatus.clear();
+                }
             }
 
             const char* sidebarLabels[] = {
-                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY", "GROUPS"
+                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY",
+                "GROUPS", "STUDIO"
             };
-            for (int i = 0; i < 7; ++i)
+            for (int i = 0; i < 8; ++i)
             {
                 float rowY = topbarHeight + 26.0f + i * 54.0f;
                 if (mousePosition.x >= 12.0f && mousePosition.x <= sidebarWidth - 12.0f &&
                     mousePosition.y >= rowY - 8.0f &&
                     mousePosition.y <= rowY + 30.0f)
                 {
-                    activePage = i == 0 ? 0 : i;
+                    activePage = i == 0 ? 0 : i == 7 ? 10 : i;
                     pageTextField = -1;
                     if (i == 5) marketplaceSelected = false;
                     refreshPage();
@@ -1835,6 +2088,296 @@ static int RunApp()
                     }
                 }
             }
+            else if (activePage == 10)
+            {
+                studioDraggingPart = false;
+                pageTextField = -1;
+                const float buttonY = studioToolbarY;
+                const float buttonHeight = 34.0f;
+                const float toolbarWidth =
+                    studioToolbarButtonWidth * 8.0f + studioToolbarGap * 7.0f;
+                if (mousePosition.y >= buttonY &&
+                    mousePosition.y <= buttonY + buttonHeight &&
+                    mousePosition.x >= studioToolbarX &&
+                    mousePosition.x <= studioToolbarX + toolbarWidth)
+                {
+                    const int buttonIndex = std::clamp(
+                        static_cast<int>((mousePosition.x - studioToolbarX) /
+                            (studioToolbarButtonWidth + studioToolbarGap)),
+                        0, 7);
+                    if (buttonIndex == 0)
+                    {
+                        if (studioProject.parts.size() >= 256)
+                        {
+                            pageStatus = "Project has reached the 256-part limit";
+                            pageStatusIsError = true;
+                        }
+                        else
+                        {
+                            size_t partNumber = studioProject.parts.size() + 1;
+                            std::string name;
+                            do
+                            {
+                                name = "Part" + std::to_string(partNumber++);
+                            }
+                            while (std::any_of(
+                                studioProject.parts.begin(), studioProject.parts.end(),
+                                [&](const StudioPart& part) { return part.name == name; }));
+                            studioProject.parts.push_back({
+                                name, {0.0f, 0.5f, 0.0f}, {2.0f, 1.0f, 2.0f},
+                                {0.0f}, {0.25f, 0.72f, 0.48f},
+                            });
+                            studioSelectedPart =
+                                static_cast<int>(studioProject.parts.size()) - 1;
+                            studioExplorerScroll = std::max(
+                                0, static_cast<int>(studioProject.parts.size()) - 4);
+                            pageStatus = "Added " + name;
+                            pageStatusIsError = false;
+                        }
+                    }
+                    else if (buttonIndex == 1)
+                    {
+                        if (studioSelectedPart >= 0 &&
+                            static_cast<size_t>(studioSelectedPart) <
+                                studioProject.parts.size())
+                        {
+                            studioProject.parts.erase(
+                                studioProject.parts.begin() + studioSelectedPart);
+                            studioSelectedPart = studioProject.parts.empty()
+                                ? -1
+                                : std::min(studioSelectedPart,
+                                    static_cast<int>(studioProject.parts.size()) - 1);
+                            studioExplorerScroll = std::clamp(
+                                studioExplorerScroll, 0,
+                                std::max(0, static_cast<int>(
+                                    studioProject.parts.size()) - 4));
+                            pageStatus = "Scene part deleted";
+                            pageStatusIsError = false;
+                        }
+                    }
+                    else if (buttonIndex == 2)
+                    {
+                        std::string error;
+                        if (SaveStudioProjectLocally(studioProject, error))
+                        {
+                            pageStatus = "Project saved in Documents/KlyroStudio";
+                            pageStatusIsError = false;
+                        }
+                        else
+                        {
+                            pageStatus = error;
+                            pageStatusIsError = true;
+                        }
+                    }
+                    else if (buttonIndex == 3)
+                    {
+                        StudioProject loadedProject;
+                        std::string error;
+                        if (LoadStudioProjectLocally(
+                                studioProject.name, loadedProject, error))
+                        {
+                            loadedProject.publishedGameId =
+                                studioProject.publishedGameId;
+                            studioProject = std::move(loadedProject);
+                            studioSelectedPart =
+                                studioProject.parts.empty() ? -1 : 0;
+                            studioExplorerScroll = 0;
+                            studioScriptScroll = 0;
+                            studioScriptOutput.clear();
+                            pageStatus = "Local project loaded";
+                            pageStatusIsError = false;
+                        }
+                        else
+                        {
+                            pageStatus = error;
+                            pageStatusIsError = true;
+                        }
+                    }
+                    else if (buttonIndex == 4)
+                    {
+                        if (studioProject.publishedGameId <= 0)
+                        {
+                            pageStatus = "Load a published Studio game before loading from the server";
+                            pageStatusIsError = true;
+                        }
+                        else
+                        {
+                            const ApiResult loadResult =
+                                api.FetchGameProject(studioProject.publishedGameId);
+                            StudioProject loadedProject;
+                            std::string error;
+                            if (!loadResult.ok)
+                            {
+                                pageStatus = loadResult.message;
+                                pageStatusIsError = true;
+                            }
+                            else if (!loadResult.data.is_object() ||
+                                     !loadResult.data.contains("project") ||
+                                     !StudioProject::FromJson(
+                                         loadResult.data["project"], loadedProject, error))
+                            {
+                                pageStatus = error.empty()
+                                    ? "The server returned invalid Studio project data"
+                                    : "The server returned an invalid Studio project: " + error;
+                                pageStatusIsError = true;
+                            }
+                            else
+                            {
+                                loadedProject.publishedGameId =
+                                    studioProject.publishedGameId;
+                                studioProject = std::move(loadedProject);
+                                studioSelectedPart =
+                                    studioProject.parts.empty() ? -1 : 0;
+                                studioExplorerScroll = 0;
+                                studioScriptScroll = 0;
+                                studioScriptOutput.clear();
+                                pageStatus = "Server project loaded";
+                                pageStatusIsError = false;
+                            }
+                        }
+                    }
+                    else if (buttonIndex == 5)
+                    {
+                        publishStudioProject();
+                    }
+                    else if (buttonIndex == 6)
+                    {
+                        StudioProject testProject = studioProject;
+                        const KlyroScriptResult result = RunKlyroScript(testProject);
+                        studioScriptOutput = result.output;
+                        pageStatus = result.ok ? "KlyroScript ran successfully" :
+                            "KlyroScript error: " + result.error;
+                        pageStatusIsError = !result.ok;
+                    }
+                    else if (studioProject.publishedGameId > 0)
+                    {
+                        if (publishStudioProject())
+                            launchGame(studioProject.publishedGameId, false);
+                    }
+                    else
+                    {
+                        StudioProject testProject = studioProject;
+                        const KlyroScriptResult result = RunKlyroScript(testProject);
+                        studioScriptOutput = result.output;
+                        if (!result.ok)
+                        {
+                            pageStatus = "KlyroScript error: " + result.error;
+                            pageStatusIsError = true;
+                        }
+                        else
+                        {
+                            activeGameId = 0;
+                            activeGameGenre = "Studio";
+                            enterGame(buildStudioWorld(testProject));
+                            character.SetShirtColor(
+                                AvatarColor(api.CurrentUser().avatarColor));
+                        }
+                    }
+                }
+                else if (mousePosition.x >= cardStartX + 156.0f &&
+                         mousePosition.x <= cardStartX + contentWidth &&
+                         mousePosition.y >= 84.0f && mousePosition.y <= 118.0f)
+                {
+                    pageTextField = 6;
+                }
+                else if (mousePosition.x >= studioScriptX &&
+                         mousePosition.x <= studioScriptX + studioScriptWidth &&
+                         mousePosition.y >= studioScriptY &&
+                         mousePosition.y <= studioScriptY + studioScriptHeight)
+                {
+                    pageTextField = 7;
+                }
+                else if (mousePosition.x >= studioViewportX &&
+                         mousePosition.x <= studioViewportX + studioViewportWidth &&
+                         mousePosition.y >= studioViewportY &&
+                         mousePosition.y <= studioViewportY + studioViewportHeight)
+                {
+                    const float pixelsPerUnit = std::min(
+                        studioViewportWidth / 50.0f,
+                        studioViewportHeight / 30.0f);
+                    studioSelectedPart = -1;
+                    for (int i = static_cast<int>(studioProject.parts.size()) - 1;
+                         i >= 0; --i)
+                    {
+                        const StudioPart& part =
+                            studioProject.parts[static_cast<size_t>(i)];
+                        const float centerX = studioViewportX +
+                            studioViewportWidth * 0.5f +
+                            part.position.x * pixelsPerUnit;
+                        const float centerY = studioViewportY +
+                            studioViewportHeight * 0.5f -
+                            part.position.z * pixelsPerUnit;
+                        if (std::abs(mousePosition.x - centerX) <=
+                                part.size.x * pixelsPerUnit * 0.5f &&
+                            std::abs(mousePosition.y - centerY) <=
+                                part.size.z * pixelsPerUnit * 0.5f)
+                        {
+                            studioSelectedPart = i;
+                            studioDraggingPart = true;
+                            break;
+                        }
+                    }
+                }
+                else if (mousePosition.x >= studioRightX &&
+                         mousePosition.x <= studioRightX + studioRightWidth &&
+                         mousePosition.y >= studioViewportY + 27.0f &&
+                         mousePosition.y <= studioViewportY + 99.0f)
+                {
+                    const int row = static_cast<int>(
+                        (mousePosition.y - (studioViewportY + 27.0f)) / 18.0f);
+                    const int partIndex = studioExplorerScroll + row;
+                    if (row >= 0 &&
+                        static_cast<size_t>(partIndex) < studioProject.parts.size())
+                        studioSelectedPart = partIndex;
+                }
+                else if (studioSelectedPart >= 0 &&
+                         static_cast<size_t>(studioSelectedPart) <
+                             studioProject.parts.size())
+                {
+                    StudioPart& part =
+                        studioProject.parts[static_cast<size_t>(studioSelectedPart)];
+                    const float controlsX = studioRightX + 8.0f;
+                    const float controlWidth =
+                        (studioRightWidth - 16.0f) / 6.0f;
+                    auto adjustVector = [&](float rowY, glm::vec3& value,
+                                            float step, float minimum, float maximum)
+                    {
+                        if (mousePosition.y < rowY ||
+                            mousePosition.y > rowY + 24.0f ||
+                            mousePosition.x < controlsX ||
+                            mousePosition.x > controlsX + controlWidth * 6.0f)
+                            return false;
+                        const int control = std::clamp(
+                            static_cast<int>((mousePosition.x - controlsX) /
+                                controlWidth), 0, 5);
+                        const int axis = control / 2;
+                        const float direction = control % 2 == 0 ? -1.0f : 1.0f;
+                        value[axis] = std::clamp(
+                            value[axis] + direction * step, minimum, maximum);
+                        return true;
+                    };
+                    if (!adjustVector(337.0f, part.position, 1.0f,
+                                     -10000.0f, 10000.0f) &&
+                        !adjustVector(375.0f, part.size, 0.25f,
+                                     0.1f, 1000.0f) &&
+                        !adjustVector(451.0f, part.color, 0.1f, 0.0f, 1.0f))
+                    {
+                        if (mousePosition.y >= 413.0f &&
+                            mousePosition.y <= 437.0f &&
+                            mousePosition.x >= controlsX &&
+                            mousePosition.x <= controlsX + studioRightWidth - 16.0f)
+                        {
+                            part.rotation.y += mousePosition.x <
+                                controlsX + (studioRightWidth - 16.0f) * 0.5f
+                                ? -15.0f : 15.0f;
+                            if (part.rotation.y > 360.0f)
+                                part.rotation.y -= 360.0f;
+                            if (part.rotation.y < -360.0f)
+                                part.rotation.y += 360.0f;
+                        }
+                    }
+                }
+            }
             else if (activePage == 9)
             {
                 const float formX = cardStartX + 24.0f;
@@ -1874,8 +2417,47 @@ static int RunApp()
                         if (ownedIndex >= 5)
                             break;
                         const float rowY = 204.0f + static_cast<float>(ownedIndex) * 46.0f;
+                        const float editX = formX + formWidth - 312.0f;
                         const float confirmX = formX + formWidth - 210.0f;
                         const float cancelX = formX + formWidth - 106.0f;
+                        if (game.genre == "Studio" &&
+                            mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
+                            mousePosition.x >= editX && mousePosition.x <= editX + 96.0f)
+                        {
+                            const ApiResult loadResult = api.FetchGameProject(game.id);
+                            StudioProject loadedProject;
+                            std::string error;
+                            if (!loadResult.ok)
+                            {
+                                pageStatus = loadResult.message;
+                                pageStatusIsError = true;
+                            }
+                            else if (!loadResult.data.is_object() ||
+                                     !loadResult.data.contains("project") ||
+                                     !StudioProject::FromJson(
+                                         loadResult.data["project"], loadedProject, error))
+                            {
+                                pageStatus = error.empty()
+                                    ? "The server returned invalid Studio project data"
+                                    : "The server returned an invalid Studio project: " + error;
+                                pageStatusIsError = true;
+                            }
+                            else
+                            {
+                                loadedProject.publishedGameId = game.id;
+                                studioProject = std::move(loadedProject);
+                                studioSelectedPart =
+                                    studioProject.parts.empty() ? -1 : 0;
+                                studioExplorerScroll = 0;
+                                studioScriptScroll = 0;
+                                studioScriptOutput.clear();
+                                activePage = 10;
+                                pageTextField = -1;
+                                pageStatus = "Studio project loaded";
+                                pageStatusIsError = false;
+                            }
+                            break;
+                        }
                         if (mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
                             pendingDeleteGameId == game.id &&
                             mousePosition.x >= cancelX && mousePosition.x <= cancelX + 96.0f)
@@ -1977,6 +2559,22 @@ static int RunApp()
                         pageTextField = -1;
                     }
                 }
+                else if (mousePosition.x >= formX + 274.0f &&
+                         mousePosition.x <= formX + 424.0f &&
+                         mousePosition.y >= 380.0f && mousePosition.y <= 422.0f)
+                {
+                    studioProject = CreateDefaultStudioProject();
+                    if (!gameNameInput.empty())
+                        studioProject.name = gameNameInput;
+                    studioProject.description = gameDescriptionInput;
+                    studioSelectedPart = 0;
+                    studioExplorerScroll = 0;
+                    studioScriptScroll = 0;
+                    studioScriptOutput.clear();
+                    activePage = 10;
+                    pageTextField = -1;
+                    pageStatus.clear();
+                }
                 else
                 {
                     pageTextField = -1;
@@ -2057,6 +2655,25 @@ static int RunApp()
             }
             }
         }
+
+        if (activePage == 10 && homeScreen && mouseDown && !mousePressed &&
+            studioDraggingPart && studioSelectedPart >= 0 &&
+            static_cast<size_t>(studioSelectedPart) < studioProject.parts.size())
+        {
+            const float pixelsPerUnit = std::min(
+                studioViewportWidth / 50.0f,
+                studioViewportHeight / 30.0f);
+            StudioPart& part =
+                studioProject.parts[static_cast<size_t>(studioSelectedPart)];
+            part.position.x = std::clamp(
+                part.position.x + mouseDelta.x / pixelsPerUnit,
+                -10000.0f, 10000.0f);
+            part.position.z = std::clamp(
+                part.position.z - mouseDelta.y / pixelsPerUnit,
+                -10000.0f, 10000.0f);
+        }
+        if (!mouseDown)
+            studioDraggingPart = false;
 
         // --- Pass 1: draw the world from the sun's point of view (depth only) ---
         glm::mat4 lightSpace = sunShadow.Update(player.position, sunDirection);
@@ -2568,6 +3185,8 @@ static int RunApp()
                          glm::vec3(0.72f));
             hud.DrawText("CREATE", 500.0f, 24.0f, 16.0f,
                          glm::vec3(0.72f));
+            hud.DrawText("STUDIO", 590.0f, 24.0f, 16.0f,
+                         activePage == 10 ? glm::vec3(0.95f) : glm::vec3(0.72f));
             hud.DrawText("GUEST", screenWidth - 150.0f, 24.0f, 16.0f,
                          glm::vec3(0.95f));
             if (activePage == 0)
@@ -2576,19 +3195,23 @@ static int RunApp()
                 hud.Rect(340.0f, 54.0f, 130.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
             else if (activePage == 9)
                 hud.Rect(500.0f, 54.0f, 70.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+            else if (activePage == 10)
+                hud.Rect(590.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
 
             hud.Rect(0.0f, topbarHeight, sidebarWidth,
                      static_cast<float>(screenHeight) - topbarHeight,
                      glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
 
             const char* sidebarLabels[] = {
-                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY", "GROUPS"
+                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY",
+                "GROUPS", "STUDIO"
             };
-            for (int i = 0; i < 7; ++i)
+            for (int i = 0; i < 8; ++i)
             {
                 float rowY = topbarHeight + 26.0f + i * 54.0f;
                 bool selected = (i == 0 && activePage == 0) ||
-                                (i > 0 && activePage == i);
+                                (i > 0 && i < 7 && activePage == i) ||
+                                (i == 7 && activePage == 10);
                 if (selected)
                     hud.Rect(12.0f, rowY - 8.0f, sidebarWidth - 24.0f, 38.0f,
                              glm::vec3(0.12f, 0.18f, 0.31f), 1.0f);
@@ -2660,6 +3283,7 @@ static int RunApp()
                 else if (activePage == 6) pageTitle = "GROUPS";
                 else if (activePage == 8) pageTitle = "MARKETPLACE";
                 else if (activePage == 9) pageTitle = "CREATE";
+                else if (activePage == 10) pageTitle = "STUDIO";
                 if (activePage == 5 && marketplaceSelected)
                     pageTitle = "MARKETPLACE";
 
@@ -2667,6 +3291,8 @@ static int RunApp()
                 const bool featurePage = activePage >= 2 && activePage <= 6;
                 const float pageCardHeight = activePage == 1
                     ? 300.0f
+                    : activePage == 10
+                    ? std::max(460.0f, static_cast<float>(screenHeight) - 166.0f)
                     : activePage == 9 ? 340.0f
                     : featurePage ? std::max(230.0f, static_cast<float>(screenHeight) - 206.0f)
                                   : 230.0f;
@@ -3104,6 +3730,12 @@ static int RunApp()
                             }
                             else
                             {
+                                if (game.genre == "Studio")
+                                {
+                                    drawButton("EDIT",
+                                               formX + formWidth - 312.0f,
+                                               rowY, 96.0f, 36.0f);
+                                }
                                 drawButton("DELETE", formX + formWidth - 106.0f,
                                            rowY, 96.0f, 36.0f, true);
                             }
@@ -3122,6 +3754,8 @@ static int RunApp()
                                       76.0f, pageTextField == 5);
                         drawButton("BACK", formX, 380.0f, 92.0f, 42.0f);
                         drawButton("PUBLISH", formX + 110.0f, 380.0f, 150.0f, 42.0f);
+                        drawButton("OPEN STUDIO", formX + 274.0f, 380.0f,
+                                   150.0f, 42.0f);
                     }
                     else
                     {
@@ -3140,6 +3774,305 @@ static int RunApp()
                                      pageStatusIsError
                                          ? glm::vec3(1.0f, 0.48f, 0.42f)
                                          : glm::vec3(0.50f, 0.85f, 0.60f));
+                    }
+                }
+                else if (activePage == 10)
+                {
+                    const glm::vec3 accent(0.44f, 0.65f, 1.0f);
+                    auto drawButton = [&](const std::string& label, float x, float y,
+                                          float width, float height, bool selected)
+                    {
+                        const bool hovered = mousePosition.x >= x &&
+                            mousePosition.x <= x + width &&
+                            mousePosition.y >= y && mousePosition.y <= y + height;
+                        const glm::vec3 base = selected
+                            ? glm::vec3(0.27f, 0.42f, 0.62f)
+                            : glm::vec3(0.17f, 0.23f, 0.33f);
+                        hud.Rect(x, y, width, height,
+                                 hovered ? base * 1.25f : base, 1.0f);
+                        hud.DrawTextCentered(label, x + width * 0.5f,
+                                             y + (height - 12.0f) * 0.35f,
+                                             12.0f, glm::vec3(0.96f));
+                    };
+                    auto shortValue = [](float value)
+                    {
+                        std::string text = std::to_string(value);
+                        if (text.size() > 6)
+                            text.resize(6);
+                        return text;
+                    };
+
+                    const float nameX = cardStartX + 156.0f;
+                    const float nameWidth = contentWidth - 156.0f;
+                    hud.Rect(nameX, 84.0f, nameWidth, 30.0f,
+                             pageTextField == 6
+                                 ? glm::vec3(0.20f, 0.25f, 0.34f)
+                                 : glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                    hud.DrawText(
+                        studioProject.name.empty() ? "PROJECT NAME" : studioProject.name,
+                        nameX + 10.0f, 92.0f, 14.0f,
+                        studioProject.name.empty() ? glm::vec3(0.52f) :
+                                                     glm::vec3(0.96f));
+                    hud.DrawText(
+                        studioProject.publishedGameId > 0
+                            ? "PUBLISHED GAME " +
+                                std::to_string(studioProject.publishedGameId)
+                            : "LOCAL PROJECT",
+                        nameX + nameWidth - 180.0f, 92.0f, 11.0f,
+                        studioProject.publishedGameId > 0
+                            ? glm::vec3(0.45f, 0.86f, 0.58f)
+                            : glm::vec3(0.58f));
+                    if (!pageStatus.empty())
+                    {
+                        std::string status = pageStatus;
+                        if (status.size() > 100)
+                            status = status.substr(0, 97) + "...";
+                        hud.DrawText(status, cardStartX, 116.0f, 11.0f,
+                                     pageStatusIsError
+                                         ? glm::vec3(1.0f, 0.48f, 0.42f)
+                                         : glm::vec3(0.50f, 0.85f, 0.60f));
+                    }
+
+                    const char* toolbarLabels[] = {
+                        "ADD PART", "DELETE", "SAVE", "LOAD LOCAL",
+                        "LOAD CLOUD", "PUBLISH", "RUN", "PLAY TEST",
+                    };
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        const float x = studioToolbarX +
+                            static_cast<float>(i) *
+                                (studioToolbarButtonWidth + studioToolbarGap);
+                        drawButton(toolbarLabels[i], x, studioToolbarY,
+                                   studioToolbarButtonWidth, 34.0f, false);
+                    }
+
+                    hud.Rect(studioViewportX, studioViewportY,
+                             studioViewportWidth, studioViewportHeight,
+                             glm::vec3(0.055f, 0.075f, 0.105f), 1.0f);
+                    hud.DrawText("SCENE VIEW  -  TOP-DOWN X/Z",
+                                 studioViewportX + 10.0f, studioViewportY + 8.0f,
+                                 12.0f, accent);
+                    const float pixelsPerUnit = std::min(
+                        studioViewportWidth / 50.0f,
+                        studioViewportHeight / 30.0f);
+                    const float originX =
+                        studioViewportX + studioViewportWidth * 0.5f;
+                    const float originY =
+                        studioViewportY + studioViewportHeight * 0.5f;
+                    for (int unit = -25; unit <= 25; unit += 5)
+                    {
+                        const float x = originX + unit * pixelsPerUnit;
+                        const float y = originY - unit * pixelsPerUnit;
+                        if (x >= studioViewportX &&
+                            x <= studioViewportX + studioViewportWidth)
+                            hud.Rect(x, studioViewportY + 24.0f, 1.0f,
+                                     studioViewportHeight - 24.0f,
+                                     glm::vec3(0.22f, 0.28f, 0.35f), 0.45f);
+                        if (y >= studioViewportY + 24.0f &&
+                            y <= studioViewportY + studioViewportHeight)
+                            hud.Rect(studioViewportX, y,
+                                     studioViewportWidth, 1.0f,
+                                     glm::vec3(0.22f, 0.28f, 0.35f), 0.45f);
+                    }
+                    hud.Rect(originX, studioViewportY + 24.0f, 2.0f,
+                             studioViewportHeight - 24.0f,
+                             glm::vec3(0.30f, 0.55f, 0.75f), 0.85f);
+                    hud.Rect(studioViewportX, originY, studioViewportWidth, 2.0f,
+                             glm::vec3(0.30f, 0.55f, 0.75f), 0.85f);
+
+                    for (size_t i = 0; i < studioProject.parts.size(); ++i)
+                    {
+                        const StudioPart& part = studioProject.parts[i];
+                        const float centerX =
+                            originX + part.position.x * pixelsPerUnit;
+                        const float centerY =
+                            originY - part.position.z * pixelsPerUnit;
+                        const float partWidth =
+                            std::max(5.0f, part.size.x * pixelsPerUnit);
+                        const float partHeight =
+                            std::max(5.0f, part.size.z * pixelsPerUnit);
+                        const float left = std::max(
+                            studioViewportX, centerX - partWidth * 0.5f);
+                        const float top = std::max(
+                            studioViewportY + 24.0f, centerY - partHeight * 0.5f);
+                        const float right = std::min(
+                            studioViewportX + studioViewportWidth,
+                            centerX + partWidth * 0.5f);
+                        const float bottom = std::min(
+                            studioViewportY + studioViewportHeight,
+                            centerY + partHeight * 0.5f);
+                        if (right <= left || bottom <= top)
+                            continue;
+                        hud.Rect(left, top, right - left, bottom - top, part.color);
+                        if (static_cast<int>(i) == studioSelectedPart)
+                        {
+                            hud.Rect(left, top, right - left, 2.0f,
+                                     glm::vec3(1.0f));
+                            hud.Rect(left, bottom - 2.0f, right - left, 2.0f,
+                                     glm::vec3(1.0f));
+                            hud.Rect(left, top, 2.0f, bottom - top,
+                                     glm::vec3(1.0f));
+                            hud.Rect(right - 2.0f, top, 2.0f, bottom - top,
+                                     glm::vec3(1.0f));
+                        }
+                        std::string label = part.name;
+                        if (label.size() > 16)
+                            label = label.substr(0, 13) + "...";
+                        hud.DrawText(label, left + 3.0f, top + 3.0f,
+                                     10.0f, glm::vec3(0.08f));
+                    }
+
+                    hud.Rect(studioRightX, studioViewportY,
+                             studioRightWidth, 100.0f,
+                             glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                    hud.DrawText("EXPLORER", studioRightX + 8.0f,
+                                 studioViewportY + 8.0f, 12.0f, accent);
+                    if (studioProject.parts.empty())
+                    {
+                        hud.DrawText("No parts - use ADD PART",
+                                     studioRightX + 8.0f, studioViewportY + 34.0f,
+                                     11.0f, glm::vec3(0.62f));
+                    }
+                    for (size_t visibleRow = 0;
+                         visibleRow < 4 &&
+                             static_cast<size_t>(studioExplorerScroll) + visibleRow <
+                                 studioProject.parts.size();
+                         ++visibleRow)
+                    {
+                        const size_t i =
+                            static_cast<size_t>(studioExplorerScroll) + visibleRow;
+                        const float rowY = studioViewportY + 27.0f +
+                            static_cast<float>(visibleRow) * 18.0f;
+                        const bool selected =
+                            static_cast<int>(i) == studioSelectedPart;
+                        if (selected)
+                            hud.Rect(studioRightX + 4.0f, rowY - 2.0f,
+                                     studioRightWidth - 8.0f, 16.0f,
+                                     glm::vec3(0.18f, 0.26f, 0.38f), 1.0f);
+                        std::string name = studioProject.parts[i].name;
+                        if (name.size() > 30)
+                            name = name.substr(0, 27) + "...";
+                        hud.DrawText(name, studioRightX + 10.0f, rowY,
+                                     11.0f, selected ? glm::vec3(1.0f) :
+                                                       glm::vec3(0.75f));
+                    }
+
+                    hud.Rect(studioRightX, 300.0f, studioRightWidth, 190.0f,
+                             glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                    hud.DrawText("PROPERTIES", studioRightX + 8.0f,
+                                 306.0f, 12.0f, accent);
+                    if (studioSelectedPart >= 0 &&
+                        static_cast<size_t>(studioSelectedPart) <
+                            studioProject.parts.size())
+                    {
+                        const StudioPart& part = studioProject.parts[
+                            static_cast<size_t>(studioSelectedPart)];
+                        std::string name = part.name;
+                        if (name.size() > 34)
+                            name = name.substr(0, 31) + "...";
+                        hud.DrawText(name, studioRightX + 100.0f, 306.0f,
+                                     11.0f, glm::vec3(0.92f));
+                        auto drawSixControls = [&](float rowY,
+                                                   const char* labels[6])
+                        {
+                            const float controlsX = studioRightX + 8.0f;
+                            const float controlWidth =
+                                (studioRightWidth - 16.0f) / 6.0f;
+                            for (int i = 0; i < 6; ++i)
+                            {
+                                drawButton(labels[i],
+                                    controlsX + controlWidth * i, rowY,
+                                    controlWidth - 2.0f, 24.0f, false);
+                            }
+                        };
+                        const char* vectorLabels[] = {
+                            "X-", "X+", "Y-", "Y+", "Z-", "Z+",
+                        };
+                        hud.DrawText(
+                            "POS " + shortValue(part.position.x) + " " +
+                                shortValue(part.position.y) + " " +
+                                shortValue(part.position.z),
+                            studioRightX + 8.0f, 323.0f, 10.0f,
+                            glm::vec3(0.72f));
+                        drawSixControls(337.0f, vectorLabels);
+                        hud.DrawText(
+                            "SIZE " + shortValue(part.size.x) + " " +
+                                shortValue(part.size.y) + " " +
+                                shortValue(part.size.z),
+                            studioRightX + 8.0f, 361.0f, 10.0f,
+                            glm::vec3(0.72f));
+                        drawSixControls(375.0f, vectorLabels);
+                        hud.DrawText("ROT Y " + shortValue(part.rotation.y),
+                                     studioRightX + 8.0f, 399.0f, 10.0f,
+                                     glm::vec3(0.72f));
+                        const float rotateButtonWidth =
+                            (studioRightWidth - 24.0f) * 0.5f;
+                        drawButton("ROTATE -15", studioRightX + 8.0f,
+                                   413.0f, rotateButtonWidth, 24.0f, false);
+                        drawButton("ROTATE +15",
+                                   studioRightX + 16.0f + rotateButtonWidth,
+                                   413.0f, rotateButtonWidth, 24.0f, false);
+                        hud.DrawText(
+                            "COLOR " + shortValue(part.color.r) + " " +
+                                shortValue(part.color.g) + " " +
+                                shortValue(part.color.b),
+                            studioRightX + 8.0f, 437.0f, 10.0f,
+                            glm::vec3(0.72f));
+                        const char* colorLabels[] = {
+                            "R-", "R+", "G-", "G+", "B-", "B+",
+                        };
+                        drawSixControls(451.0f, colorLabels);
+                    }
+                    else
+                    {
+                        hud.DrawText("Select a scene part",
+                                     studioRightX + 8.0f, 334.0f,
+                                     12.0f, glm::vec3(0.68f));
+                    }
+
+                    hud.Rect(studioScriptX, studioScriptY,
+                             studioScriptWidth, studioScriptHeight,
+                             pageTextField == 7
+                                 ? glm::vec3(0.075f, 0.09f, 0.12f)
+                                 : glm::vec3(0.06f, 0.075f, 0.10f), 1.0f);
+                    hud.DrawText("KLYROSCRIPT  -  print(\"Hello\"), move(\"Part\", 1, 0, 0)",
+                                 studioScriptX + 10.0f, studioScriptY + 7.0f,
+                                 11.0f, accent);
+                    float scriptY = studioScriptY + 25.0f;
+                    std::string scriptLine;
+                    size_t displayedLines = 0;
+                    const size_t firstScriptLine =
+                        static_cast<size_t>(studioScriptScroll);
+                    for (size_t i = 0; i <= studioProject.script.size(); ++i)
+                    {
+                        if (i < studioProject.script.size() &&
+                            studioProject.script[i] != '\n')
+                        {
+                            scriptLine.push_back(studioProject.script[i]);
+                            continue;
+                        }
+                        if (displayedLines >= firstScriptLine &&
+                            displayedLines < firstScriptLine + 4)
+                        {
+                            if (scriptLine.size() > 128)
+                                scriptLine = scriptLine.substr(0, 125) + "...";
+                            hud.DrawText(
+                                scriptLine.empty() ? " " : scriptLine,
+                                studioScriptX + 10.0f, scriptY, 11.0f,
+                                glm::vec3(0.86f));
+                            scriptY += 16.0f;
+                        }
+                        ++displayedLines;
+                        scriptLine.clear();
+                    }
+                    if (!studioScriptOutput.empty())
+                    {
+                        std::string output = "OUTPUT: " + studioScriptOutput;
+                        if (output.size() > 140)
+                            output = output.substr(0, 137) + "...";
+                        hud.DrawText(output, studioScriptX + 10.0f,
+                                     studioScriptY + studioScriptHeight - 17.0f,
+                                     10.0f, glm::vec3(0.55f, 0.82f, 0.62f));
                     }
                 }
                 else

@@ -1,7 +1,7 @@
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "Authorization, Content-Type",
-  "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
+  "Access-Control-Allow-Methods": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
 };
 
 function jsonResponse(body, status = 200) {
@@ -81,6 +81,36 @@ async function verifyPassword(password, salt, stored) {
   return difference === 0;
 }
 
+function validStudioProject(project) {
+  const description = project && project.description !== undefined
+    ? project.description
+    : "";
+  if (!project || typeof project !== "object" || Array.isArray(project) ||
+      project.version !== 1 || !validSingleLineText(project.name, 80, false) ||
+      !validText(description, 2000) ||
+      !validText(project.script, 16384) ||
+      !Array.isArray(project.parts) || project.parts.length > 256) {
+    return false;
+  }
+  const names = new Set();
+  const validVector = (value, minimum, maximum) =>
+    Array.isArray(value) && value.length === 3 &&
+    value.every((component) => Number.isFinite(component) &&
+      component >= minimum && component <= maximum);
+  return project.parts.every((part) => {
+    if (!part || typeof part !== "object" || Array.isArray(part) ||
+        !validSingleLineText(part.name, 48, false) || names.has(part.name) ||
+        !validVector(part.position, -10000, 10000) ||
+        !validVector(part.size, 0.05, 1000) ||
+        !validVector(part.rotation, -36000, 36000) ||
+        !validVector(part.color, 0, 1)) {
+      return false;
+    }
+    names.add(part.name);
+    return true;
+  });
+}
+
 async function readJson(request) {
   try {
     return await request.json();
@@ -92,6 +122,11 @@ async function readJson(request) {
 function validText(value, max, allowEmpty = true) {
   return typeof value === "string" && value.length <= max &&
     (allowEmpty || value.length > 0) && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value);
+}
+
+function validSingleLineText(value, max, allowEmpty = true) {
+  return validText(value, max, allowEmpty) &&
+    !/[\u000A\u000D]/.test(value);
 }
 
 function validUsername(value) {
@@ -479,8 +514,59 @@ export default {
       }, 201);
     }
 
+    const gameProjectMatch = path.match(/^\/api\/v1\/games\/(\d+)\/project$/);
+    if (gameProjectMatch && (method === "GET" || method === "PUT")) {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      const gameId = Number(gameProjectMatch[1]);
+      const game = await env.DB.prepare(
+        "SELECT owner_id, is_private FROM games WHERE id = ?",
+      ).bind(gameId).first();
+      if (!game || (game.is_private && game.owner_id !== auth.id &&
+          auth.role !== "admin")) {
+        return error(404, "Game not found");
+      }
+
+      if (method === "GET") {
+        const row = await env.DB.prepare(
+          "SELECT project_json, updated_at FROM game_projects WHERE game_id = ?",
+        ).bind(gameId).first();
+        if (!row) return error(404, "Game project not found");
+        let project;
+        try {
+          project = JSON.parse(row.project_json);
+        } catch {
+          return error(500, "Stored game project is invalid");
+        }
+        return success({ project, updatedAt: row.updated_at });
+      }
+
+      if (game.owner_id !== auth.id && auth.role !== "admin") {
+        return error(403, "Cannot edit this game");
+      }
+      const contentLength = Number(request.headers.get("Content-Length") || 0);
+      if (Number.isFinite(contentLength) && contentLength > 270000) {
+        return error(413, "Studio project exceeds the 256 KB limit");
+      }
+      const body = await readJson(request);
+      if (!body || !validStudioProject(body.project)) {
+        return error(400, "Invalid Studio project");
+      }
+      const projectJson = JSON.stringify(body.project);
+      if (new TextEncoder().encode(projectJson).length > 262144) {
+        return error(413, "Studio project exceeds the 256 KB limit");
+      }
+      const updatedAt = nowIso();
+      await env.DB.prepare(
+        "INSERT INTO game_projects(game_id, project_json, updated_at) VALUES(?, ?, ?) " +
+        "ON CONFLICT(game_id) DO UPDATE SET project_json = excluded.project_json, " +
+        "updated_at = excluded.updated_at",
+      ).bind(gameId, projectJson, updatedAt).run();
+      return success({ message: "Project saved", updatedAt });
+    }
+
     const gameMatch = path.match(/^\/api\/v1\/games\/(\d+)$/);
-    if (gameMatch && (method === "GET" || method === "DELETE")) {
+    if (gameMatch && (method === "GET" || method === "PATCH" || method === "DELETE")) {
       const auth = await requireAuth(request, env);
       if (!auth) return error(401, "Authentication required");
       const id = Number(gameMatch[1]);
@@ -494,6 +580,24 @@ export default {
         if (row.owner_id !== auth.id && auth.role !== "admin") return error(403, "Cannot delete this game");
         await env.DB.prepare("DELETE FROM games WHERE id = ?").bind(id).run();
         return success({ message: "Game deleted" });
+      }
+      if (method === "PATCH") {
+        if (row.owner_id !== auth.id && auth.role !== "admin") {
+          return error(403, "Cannot edit this game");
+        }
+        const body = await readJson(request);
+        const description = body && body.description !== undefined
+          ? body.description
+          : "";
+        if (!body || !validText(body.name, 100, false) ||
+            !validText(description, 2000)) {
+          return error(400, "Invalid game fields");
+        }
+        const updatedAt = nowIso();
+        await env.DB.prepare(
+          "UPDATE games SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+        ).bind(body.name, description, updatedAt, id).run();
+        return success({ message: "Game updated", updatedAt });
       }
       return success({
         id: row.id, ownerId: row.owner_id, name: row.name, description: row.description,
