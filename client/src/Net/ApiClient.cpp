@@ -75,6 +75,8 @@ ApiResult ApiClient::Request(const char* method, const std::string& path,
             result = http.Post(path, headers, payload, "application/json");
         else if (std::string(method) == "PATCH")
             result = http.Patch(path, headers, payload, "application/json");
+        else if (std::string(method) == "PUT")
+            result = http.Put(path, headers, payload, "application/json");
         else if (std::string(method) == "DELETE")
             result = http.Delete(path, headers);
         else
@@ -91,6 +93,8 @@ ApiResult ApiClient::Request(const char* method, const std::string& path,
             result = http.Post(path, headers, payload, "application/json");
         else if (std::string(method) == "PATCH")
             result = http.Patch(path, headers, payload, "application/json");
+        else if (std::string(method) == "PUT")
+            result = http.Put(path, headers, payload, "application/json");
         else if (std::string(method) == "DELETE")
             result = http.Delete(path, headers);
         else
@@ -196,6 +200,31 @@ ApiResult ApiClient::FetchGames()
 ApiResult ApiClient::DeleteGame(long long gameId)
 {
     return Request("DELETE", "/api/v1/games/" + std::to_string(gameId), {}, true);
+}
+
+ApiResult ApiClient::UpdateGame(long long gameId, const std::string& name,
+                                const std::string& description)
+{
+    if (gameId <= 0)
+        return {false, 0, "Invalid game ID", nlohmann::json::object()};
+    return Request("PATCH", "/api/v1/games/" + std::to_string(gameId),
+                   {{"name", name}, {"description", description}}, true);
+}
+
+ApiResult ApiClient::FetchGameProject(long long gameId)
+{
+    if (gameId <= 0)
+        return {false, 0, "Invalid game ID", nlohmann::json::object()};
+    return Request("GET", "/api/v1/games/" + std::to_string(gameId) + "/project",
+                   {}, true);
+}
+
+ApiResult ApiClient::SaveGameProject(long long gameId, const nlohmann::json& project)
+{
+    if (gameId <= 0)
+        return {false, 0, "Invalid game ID", nlohmann::json::object()};
+    return Request("PUT", "/api/v1/games/" + std::to_string(gameId) + "/project",
+                   {{"project", project}}, true);
 }
 
 ApiResult ApiClient::VisitGame(long long gameId)
