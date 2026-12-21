@@ -232,7 +232,16 @@ struct StudioEditor
         }
 
         // ---- Pop-ups (their click must not be the one that opened them) ----
-        if (popup && popupShown)
+        // "Loading game..." stays up briefly, then the play test starts
+        if (action == Action::PlayTest) { popup = 3; loading = 1.0f; action = Action::None; }
+        if (popup == 3)
+        {
+            hud.Rect(0, 0, w, h, panel);
+            hud.DrawText("Loading game...", w / 2 - 90 * ui, h / 2 - 16 * ui, 32 * ui, glm::vec3(1));
+            loading -= std::min(dt, 0.05f);
+            if (loading <= 0) { popup = 0; action = Action::PlayTest; }
+        }
+        else if (popup && popupShown)
         {
             const float bx = w / 2 - 260 * ui, by = h / 2 - 70 * ui;
             hud.Rect(0, 0, w, h, glm::vec3(0), 0.6f);
@@ -262,6 +271,7 @@ struct StudioEditor
 private:
     int mode = 1, popup = 0, drag = -1, first = 0;
     bool click = false, popupShown = false, delWasDown = false, wasLooking = false;
+    float loading = 0;
     float ui = 1, startValue = 0, startAngle = 0, turnSign = 1;
     glm::vec2 mouse{0}, startMouse{0}, screenAxis{0}, screen{1};
     glm::mat4 vp{1.0f};
