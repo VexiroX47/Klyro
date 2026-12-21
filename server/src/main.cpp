@@ -1,2791 +1,4279 @@
-#define CPPHTTPLIB_OPENSSL_SUPPORT
-#include <httplib.h>
-#include <nlohmann/json.hpp>
-#include <sqlite3.h>
-#include <openssl/evp.h>
-#include <openssl/sha.h>
-#include <openssl/rand.h>
-#include <openssl/hmac.h>
-#include <openssl/kdf.h>
-#include <openssl/crypto.h>
+#include <glad/glad.h>
+#include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 
-#include <atomic>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <deque>
-#include <ctime>
 #include <filesystem>
-#include <fstream>
-#include <iomanip>
 #include <iostream>
-#include <memory>
+#include <exception>
+#include <map>
 #include <mutex>
-#include <optional>
-#include <random>
-#include <sstream>
-#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
-using json = nlohmann::json;
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
-namespace {
+#include "Window/Window.h"
+#include "Rendering/Shader.h"
+#include "Rendering/Mesh.h"
+#include "Rendering/Material.h"
+#include "Rendering/Model.h"
+#include "Rendering/ShadowMap.h"
+#include "Rendering/Sky.h"
+#include "Rendering/Hud.h"
+#include "Scene/Player.h"
+#include "Scene/Character.h"
+#include "Scene/Gun.h"
+#include "Scene/Raycast.h"
+#include "Scene/ViewModel.h"
+#include "Net/ApiClient.h"
+#include "Core/AuthSessionStore.h"
+#include "Core/UltimateAntiCheatRuntime.h"
+#include "Studio/StudioProject.h"
+#include "Studio/KlyroScript.h"
+#include "Studio/StudioEditor.h"
 
-std::mutex database_mutex;
-sqlite3* db = nullptr;
+// A mark left on a surface where a bullet hit
+struct Impact
+{
+    glm::vec3 position;
+    glm::vec3 normal;
+    float age = 0.0f;
+};
 
-std::string iso_time(std::chrono::system_clock::time_point value) {
-    const auto whole_seconds =
-        std::chrono::duration_cast<std::chrono::seconds>(value.time_since_epoch());
-    const auto milliseconds =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            value.time_since_epoch() - whole_seconds);
-    const auto time = std::chrono::system_clock::to_time_t(
-        std::chrono::system_clock::time_point(whole_seconds));
-    std::tm tm{};
-    gmtime_r(&time, &tm);
-    std::ostringstream out;
-    out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%S") << '.'
-        << std::setw(3) << std::setfill('0') << milliseconds.count() << 'Z';
-    return out.str();
+struct WorldBlock
+{
+    glm::vec3 position;
+    glm::vec3 size;
+    glm::vec3 color;
+    glm::vec3 rotation{0.0f};
+};
+
+static glm::mat4 BlockMatrix(const WorldBlock& block)
+{
+    glm::mat4 matrix = glm::translate(
+        glm::mat4(1.0f), block.position + glm::vec3(0.0f, block.size.y * 0.5f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(block.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(block.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(block.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+    return glm::scale(matrix, block.size);
 }
 
-std::string now_iso() {
-    return iso_time(std::chrono::system_clock::now());
+static int BlockTerrainHeight(int x, int z)
+{
+    return 1 + static_cast<int>(
+        (std::sin(static_cast<float>(x) * 0.55f) +
+         std::cos(static_cast<float>(z) * 0.45f) + 2.0f) * 0.5f);
 }
 
-std::string hex(const unsigned char* data, size_t size) {
-    std::ostringstream out;
-    for (size_t i = 0; i < size; ++i)
-        out << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(data[i]);
-    return out.str();
+struct RemoteAvatar
+{
+    Character character;
+    glm::vec3 position{0.0f};
+    glm::vec3 targetPosition{0.0f};
+    glm::vec3 velocity{0.0f};
+    float yaw = 0.0f;
+    std::chrono::steady_clock::time_point lastUpdate{};
+};
+
+static glm::vec3 AvatarColor(const std::string& color)
+{
+    if (color == "purple")
+        return {0.58f, 0.30f, 0.82f};
+    if (color == "green")
+        return {0.24f, 0.68f, 0.36f};
+    if (color == "red")
+        return {0.82f, 0.25f, 0.24f};
+    return {0.12f, 0.38f, 0.88f};
 }
 
-std::string random_hex(size_t bytes) {
-    std::vector<unsigned char> data(bytes);
-    if (RAND_bytes(data.data(), static_cast<int>(bytes)) != 1)
-        throw std::runtime_error("Could not generate secure random bytes");
-    return hex(data.data(), data.size());
-}
-
-std::string sha256(const std::string& value) {
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const unsigned char*>(value.data()), value.size(), digest);
-    return hex(digest, SHA256_DIGEST_LENGTH);
-}
-
-bool constant_time_equal(const std::string& left, const std::string& right) {
-    if (left.size() != right.size())
-        return false;
-    return CRYPTO_memcmp(left.data(), right.data(), left.size()) == 0;
-}
-
-std::string scrypt_hash(const std::string& password, const std::string& salt) {
-    unsigned char digest[32];
-    if (EVP_PBE_scrypt(
-            password.c_str(), password.size(),
-            reinterpret_cast<const unsigned char*>(salt.data()), salt.size(),
-            16384, 8, 1, 32 * 1024 * 1024,
-            digest, sizeof(digest)) != 1) {
-        throw std::runtime_error("Could not derive password hash");
+static std::string ResolveAssetDir()
+{
+    std::filesystem::path executableDir;
+#ifdef _WIN32
+    char executablePath[MAX_PATH]{};
+    DWORD length = GetModuleFileNameA(nullptr, executablePath, MAX_PATH);
+    if (length > 0)
+    {
+        executableDir = std::filesystem::path(std::string(executablePath, length)).parent_path();
     }
-    return "scrypt$16384$8$1$" + salt + "$" + hex(digest, sizeof(digest));
-}
+#else
+    executableDir = std::filesystem::current_path();
+#endif
 
-std::string pbkdf2_hash(const std::string& password, const std::string& salt) {
-    unsigned char digest[32];
-    if (PKCS5_PBKDF2_HMAC(password.data(), static_cast<int>(password.size()),
-                          reinterpret_cast<const unsigned char*>(salt.data()),
-                          static_cast<int>(salt.size()), 100000, EVP_sha256(),
-                          sizeof(digest), digest) != 1) {
-        throw std::runtime_error("Could not derive password hash");
+    const std::filesystem::path candidates[] = {
+        executableDir / "assets",
+        executableDir / "client" / "assets",
+        std::filesystem::current_path() / "assets",
+        std::filesystem::current_path() / "client" / "assets",
+    };
+
+    for (const auto& candidate : candidates)
+    {
+        if (std::filesystem::exists(candidate / "Shaders" / "basic.vert") &&
+            std::filesystem::exists(candidate / "Shaders" / "basic.frag"))
+        {
+            return candidate.string();
+        }
     }
-    return "pbkdf2$100000$" + salt + "$" + hex(digest, sizeof(digest));
+
+    return {};
 }
 
-std::string hmac_sha256(const std::string& key, const std::string& value) {
-    unsigned char digest[EVP_MAX_MD_SIZE];
-    unsigned int digest_size = 0;
-    if (HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
-             reinterpret_cast<const unsigned char*>(value.data()), value.size(),
-             digest, &digest_size) == nullptr) {
-        throw std::runtime_error("Could not hash device identifier");
+static int RunApp()
+{
+    // The window must be created first (and so destroyed last)
+    Window window(1280, 720, "Klyro");
+    if (!window.IsValid())
+    {
+        return -1;
     }
-    return hex(digest, digest_size);
-}
 
-bool verify_password(const std::string& password, const std::string& salt, const std::string& stored) {
-    if (stored.rfind("pbkdf2$100000$", 0) == 0) {
-        const std::string candidate = pbkdf2_hash(password, salt);
-        return constant_time_equal(candidate, stored);
+    const std::string assetDir = ResolveAssetDir();
+    if (assetDir.empty())
+    {
+        std::cerr << "Could not find the Klyro assets directory\n";
+        return -1;
     }
-    if (stored.rfind("scrypt$", 0) == 0) {
-        size_t first = stored.find('$');
-        size_t second = stored.find('$', first + 1);
-        size_t third = stored.find('$', second + 1);
-        size_t fourth = stored.find('$', third + 1);
-        size_t hash_marker = stored.find('$', fourth + 1);
-        if (hash_marker == std::string::npos)
-            return false;
-        const std::string embedded_salt = stored.substr(fourth + 1, hash_marker - fourth - 1);
-        const std::string candidate = scrypt_hash(password, embedded_salt);
-        const std::string encoded = stored.substr(hash_marker + 1);
-        return constant_time_equal(candidate.substr(candidate.rfind('$') + 1), encoded);
+
+    Shader shader(assetDir + "/Shaders/basic.vert", assetDir + "/Shaders/basic.frag");
+    if (!shader.IsValid())
+    {
+        return -1;
     }
-    return constant_time_equal(sha256(salt + password), stored);
-}
 
-std::mutex rate_mutex;
-std::unordered_map<std::string, std::deque<std::chrono::steady_clock::time_point>> rate_events;
-
-bool rate_limit(const std::string& key, size_t limit, std::chrono::seconds window) {
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(rate_mutex);
-    auto& events = rate_events[key];
-    while (!events.empty() && now - events.front() > window)
-        events.pop_front();
-    if (events.size() >= limit)
-        return false;
-    events.push_back(now);
-    return true;
-}
-
-std::string request_key(const httplib::Request& request, const std::string& route) {
-    return route + "|" + (request.remote_addr.empty() ? "unknown" : request.remote_addr);
-}
-
-bool valid_text(const std::string& value, size_t max, bool allow_empty = true) {
-    if (!allow_empty && value.empty())
-        return false;
-    if (value.size() > max)
-        return false;
-    for (unsigned char c : value) {
-        if (c < 0x20 && c != '\n' && c != '\r' && c != '\t')
-            return false;
+    Shader shadowShader(assetDir + "/Shaders/shadow.vert", assetDir + "/Shaders/shadow.frag");
+    if (!shadowShader.IsValid())
+    {
+        return -1;
     }
-    return true;
-}
 
-bool valid_single_line_text(const std::string& value, size_t max,
-                            bool allow_empty = true) {
-    if (!valid_text(value, max, allow_empty))
-        return false;
-    if (value.find('\n') != std::string::npos ||
-        value.find('\r') != std::string::npos ||
-        value.find('\t') != std::string::npos)
-        return false;
-    return std::find(value.begin(), value.end(), '\x7f') == value.end();
-}
-
-bool valid_display_name(const std::string& value) {
-    if (!valid_text(value, 50, false))
-        return false;
-    if (value.find("\xE2\x80\xAE") != std::string::npos ||
-        value.find("\xE2\x80\xAD") != std::string::npos)
-        return false;
-    for (unsigned char c : value) {
-        if (c < 0x20 || c == 0x7f)
-            return false;
+    Sky sky(assetDir);
+    if (!sky.IsValid())
+    {
+        return -1;
     }
-    return true;
-}
 
-bool valid_studio_vector(const json& value, double minimum, double maximum) {
-    if (!value.is_array() || value.size() != 3)
-        return false;
-    for (const json& component : value) {
-        if (!component.is_number())
-            return false;
-        const double number = component.get<double>();
-        if (!std::isfinite(number) || number < minimum || number > maximum)
-            return false;
+    Hud hud(assetDir);
+    if (!hud.IsValid())
+    {
+        return -1;
     }
-    return true;
-}
 
-bool valid_studio_text(const std::string& value, size_t max,
-                       bool allow_empty = true) {
-    return valid_text(value, max, allow_empty) &&
-           std::find(value.begin(), value.end(), '\x7f') == value.end();
-}
-
-bool valid_studio_project(const json& project) {
-    if (!project.is_object() || !project.contains("version") ||
-        !project["version"].is_number_integer() || project["version"] != 1 ||
-        !project.contains("name") || !project["name"].is_string() ||
-        !project.contains("script") || !project["script"].is_string() ||
-        !project.contains("parts") || !project["parts"].is_array() ||
-        !valid_single_line_text(project["name"].get<std::string>(), 80, false) ||
-        !valid_studio_text(project["script"].get<std::string>(), 16384) ||
-        (project.contains("description") &&
-         (!project["description"].is_string() ||
-          !valid_studio_text(project["description"].get<std::string>(), 2000))) ||
-        project["parts"].size() > 256)
-        return false;
-
-    std::vector<std::string> names;
-    for (const json& part : project["parts"]) {
-        if (!part.is_object() || !part.contains("name") ||
-            !part["name"].is_string() ||
-            !valid_single_line_text(part["name"].get<std::string>(), 48, false) ||
-            !part.contains("position") || !part.contains("size") ||
-            !part.contains("rotation") || !part.contains("color") ||
-            !valid_studio_vector(part["position"], -10000.0, 10000.0) ||
-            !valid_studio_vector(part["size"], 0.05, 1000.0) ||
-            !valid_studio_vector(part["rotation"], -36000.0, 36000.0) ||
-            !valid_studio_vector(part["color"], 0.0, 1.0))
-            return false;
-        const std::string name = part["name"].get<std::string>();
-        if (std::find(names.begin(), names.end(), name) != names.end())
-            return false;
-        names.push_back(name);
+    // 4096 x 4096 depth texture covering 100 x 100 units around the player.
+    // On a weaker graphics card, try 2048.
+    ShadowMap sunShadow(4096, 50.0f, 100.0f);
+    if (!sunShadow.IsValid())
+    {
+        return -1;
     }
-    return true;
-}
 
-bool valid_http_url(const std::string& value) {
-    if (value.empty())
-        return true;
-    std::string prefix = value.substr(0, std::min<size_t>(value.size(), 8));
-    std::transform(prefix.begin(), prefix.end(), prefix.begin(),
-                   [](unsigned char character) {
-                       return static_cast<char>(std::tolower(character));
-                   });
-    return prefix.rfind("https://", 0) == 0 || prefix.rfind("http://", 0) == 0;
-}
+    // --- Ground: our own big plane, with the asset's textures tiled over it ---
+    const float groundHalfSize = 300.0f;
+    const float groundTileSize = 6.0f;   // world units covered by one repeat of the texture
+    auto ground = Mesh::CreatePlane(groundHalfSize, groundHalfSize * 2.0f / groundTileSize);
+    auto cube = Mesh::CreateCube();
 
-bool valid_asset_object_key(const std::string& key) {
-    if (key.rfind("assets/", 0) != 0)
-        return false;
-    const size_t separator = key.find('/', 7);
-    if (separator == std::string::npos || separator == 7 ||
-        key.size() - separator - 1 != 32)
-        return false;
-    for (size_t i = 7; i < separator; ++i) {
-        if (!std::isdigit(static_cast<unsigned char>(key[i])))
-            return false;
+    Material groundMaterial;
+    std::cout << "Loading ground textures (this can take a few seconds)...\n";
+    {
+        auto groundAsset = Model::Load(assetDir + "/Models/ground.glb", true);
+        if (groundAsset && groundAsset->GetPart(0))
+        {
+            groundMaterial = groundAsset->GetPart(0)->material;
+        }
+        else
+        {
+            groundMaterial.color = glm::vec3(0.40f, 0.55f, 0.30f);
+            groundMaterial.specStrength = 0.02f;
+            groundMaterial.shininess = 8.0f;
+            groundMaterial.checker = 1.0f;
+        }
     }
-    for (size_t i = separator + 1; i < key.size(); ++i) {
-        if (!std::isxdigit(static_cast<unsigned char>(key[i])))
-            return false;
-    }
-    return true;
-}
 
-void exec_sql(const std::string& sql) {
-    char* error = nullptr;
-    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &error) != SQLITE_OK) {
-        std::string message = error ? error : "unknown SQLite error";
-        sqlite3_free(error);
-        throw std::runtime_error(message);
-    }
-}
+    std::vector<Box> colliders;
+    std::vector<WorldBlock> gameBlocks;
+    bool blockSandboxMode = false;
+    std::string activeGameGenre;
+    auto addGameBlock = [&](const glm::vec3& position, const glm::vec3& size,
+                            const glm::vec3& color)
+    {
+        gameBlocks.push_back({position, size, color});
+        const glm::vec3 half = size * 0.5f;
+        colliders.push_back({
+            {position.x - half.x, position.y, position.z - half.z},
+            {position.x + half.x, position.y + size.y, position.z + half.z}});
+    };
+    auto buildGameWorld = [&](const std::string& genre)
+    {
+        gameBlocks.clear();
+        colliders.clear();
+        blockSandboxMode = genre == "Block Sandbox";
+        if (genre == "Platformer")
+        {
+            addGameBlock({0.0f, 0.35f, 5.0f}, {6.0f, 0.7f, 4.0f},
+                         {0.25f, 0.72f, 0.38f});
+            addGameBlock({-3.0f, 1.0f, 0.0f}, {4.0f, 0.6f, 4.0f},
+                         {0.25f, 0.52f, 0.88f});
+            addGameBlock({2.0f, 1.65f, -5.0f}, {4.0f, 0.6f, 4.0f},
+                         {0.78f, 0.38f, 0.82f});
+            addGameBlock({5.0f, 2.3f, -10.0f}, {4.0f, 0.6f, 4.0f},
+                         {0.92f, 0.63f, 0.22f});
+            addGameBlock({0.0f, 2.95f, -15.0f}, {7.0f, 0.6f, 5.0f},
+                         {0.88f, 0.30f, 0.24f});
+            return glm::vec3(0.0f, 0.0f, 9.0f);
+        }
+        if (blockSandboxMode)
+        {
+            for (int x = -5; x <= 5; ++x)
+            {
+                for (int z = 4; z <= 14; ++z)
+                {
+                    const int height = BlockTerrainHeight(x, z);
+                    for (int y = -2; y < height; ++y)
+                    {
+                        const glm::vec3 color = y == height - 1
+                            ? glm::vec3(0.30f, 0.62f, 0.28f)
+                            : y >= 0 ? glm::vec3(0.48f, 0.32f, 0.19f)
+                                     : glm::vec3(0.38f, 0.40f, 0.44f);
+                        addGameBlock(
+                            {static_cast<float>(x), static_cast<float>(y),
+                             static_cast<float>(z)},
+                            glm::vec3(1.0f), color);
+                    }
+                }
+            }
+            return glm::vec3(0.0f, static_cast<float>(BlockTerrainHeight(0, 9)), 9.0f);
+        }
+        return glm::vec3(0.0f, 0.0f, 9.0f);
+    };
+    auto buildStudioWorld = [&](const StudioProject& project)
+    {
+        gameBlocks.clear();
+        colliders.clear();
+        blockSandboxMode = false;
+        glm::vec3 spawn(0.0f, 0.0f, 9.0f);
+        bool hasSpawn = false;
+        for (const StudioPart& part : project.parts)
+        {
+            const glm::vec3 blockPosition =
+                part.position - glm::vec3(0.0f, part.size.y * 0.5f, 0.0f);
+            addGameBlock(blockPosition, part.size, part.color);
+            gameBlocks.back().rotation = part.rotation;
 
-void initialize_database(const std::string& path) {
-    std::filesystem::path db_path(path);
-    if (db_path.has_parent_path())
-        std::filesystem::create_directories(db_path.parent_path());
-
-    if (sqlite3_open(path.c_str(), &db) != SQLITE_OK)
-        throw std::runtime_error(sqlite3_errmsg(db));
-
-    exec_sql("PRAGMA foreign_keys = ON;");
-    exec_sql("PRAGMA journal_mode = WAL;");
-    exec_sql("PRAGMA busy_timeout = 5000;");
-    exec_sql(R"SQL(
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-            display_name TEXT NOT NULL,
-            password_salt TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            bio TEXT NOT NULL DEFAULT '',
-            avatar_color TEXT NOT NULL DEFAULT 'blue',
-            status TEXT NOT NULL DEFAULT 'offline',
-            balance INTEGER NOT NULL DEFAULT 0,
-            role TEXT NOT NULL DEFAULT 'user',
-            created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS sessions (
-            token_hash TEXT PRIMARY KEY,
-            user_id INTEGER NOT NULL,
-            expires_at TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS games (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner_id INTEGER NOT NULL,
-            name TEXT NOT NULL,
-            description TEXT NOT NULL DEFAULT '',
-            genre TEXT NOT NULL DEFAULT 'All',
-            is_private INTEGER NOT NULL DEFAULT 0,
-            max_players INTEGER NOT NULL DEFAULT 50,
-            visits INTEGER NOT NULL DEFAULT 0,
-            playing INTEGER NOT NULL DEFAULT 0,
-            icon_url TEXT NOT NULL DEFAULT '',
-            place_url TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS game_projects (
-            game_id INTEGER PRIMARY KEY,
-            project_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS assets (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            creator_id INTEGER NOT NULL,
-            name TEXT NOT NULL,
-            description TEXT NOT NULL DEFAULT '',
-            asset_type TEXT NOT NULL,
-            content_url TEXT NOT NULL DEFAULT '',
-            price INTEGER NOT NULL DEFAULT 0,
-            state TEXT NOT NULL DEFAULT 'pending',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(creator_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS inventory (
-            user_id INTEGER NOT NULL,
-            asset_id INTEGER NOT NULL,
-            acquired_at TEXT NOT NULL,
-            PRIMARY KEY(user_id, asset_id),
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS friendships (
-            requester_id INTEGER NOT NULL,
-            addressee_id INTEGER NOT NULL,
-            status TEXT NOT NULL DEFAULT 'pending',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY(requester_id, addressee_id),
-            FOREIGN KEY(requester_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY(addressee_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS groups_table (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner_id INTEGER NOT NULL,
-            name TEXT NOT NULL UNIQUE,
-            description TEXT NOT NULL DEFAULT '',
-            member_count INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS group_members (
-            group_id INTEGER NOT NULL,
-            user_id INTEGER NOT NULL,
-            role TEXT NOT NULL DEFAULT 'member',
-            joined_at TEXT NOT NULL,
-            PRIMARY KEY(group_id, user_id),
-            FOREIGN KEY(group_id) REFERENCES groups_table(id) ON DELETE CASCADE,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            sender_id INTEGER NOT NULL,
-            recipient_id INTEGER,
-            channel TEXT NOT NULL DEFAULT 'global',
-            body TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(sender_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY(recipient_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS transactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            amount INTEGER NOT NULL,
-            kind TEXT NOT NULL,
-            reference TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS game_servers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            game_id INTEGER NOT NULL,
-            address TEXT NOT NULL,
-            port INTEGER NOT NULL,
-            max_players INTEGER NOT NULL,
-            player_count INTEGER NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'running',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS reports (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            reporter_id INTEGER NOT NULL,
-            target_type TEXT NOT NULL,
-            target_id INTEGER NOT NULL,
-            reason TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'open',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(reporter_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS anticheat_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            event_type TEXT NOT NULL,
-            details TEXT NOT NULL DEFAULT '',
-            game_id INTEGER,
-            status TEXT NOT NULL DEFAULT 'open',
-            reviewed_by INTEGER,
-            reviewed_at TEXT,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE SET NULL,
-            FOREIGN KEY(reviewed_by) REFERENCES users(id) ON DELETE SET NULL
-        );
-        CREATE TABLE IF NOT EXISTS anticheat_device_ids (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            device_hash TEXT NOT NULL,
-            first_seen_at TEXT NOT NULL,
-            last_seen_at TEXT NOT NULL,
-            UNIQUE(user_id, device_hash),
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS asset_objects (
-            object_key TEXT PRIMARY KEY,
-            asset_id INTEGER NOT NULL,
-            content_type TEXT NOT NULL,
-            etag TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_anticheat_events_status_created
-            ON anticheat_events(status, created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_anticheat_device_ids_hash
-            ON anticheat_device_ids(device_hash, last_seen_at DESC);
-        CREATE TABLE IF NOT EXISTS moderation_actions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            target_user_id INTEGER NOT NULL,
-            actor_id INTEGER NOT NULL,
-            action TEXT NOT NULL,
-            reason TEXT NOT NULL,
-            expires_at TEXT,
-            revoked_at TEXT,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(target_user_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY(actor_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_moderation_actions_active
-            ON moderation_actions(target_user_id, action, revoked_at, expires_at);
-        CREATE TABLE IF NOT EXISTS game_visits (
-            user_id INTEGER NOT NULL,
-            game_id INTEGER NOT NULL,
-            visited_at TEXT NOT NULL,
-            PRIMARY KEY(user_id, game_id),
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
-            FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS game_players (
-            game_id INTEGER NOT NULL,
-            user_id INTEGER NOT NULL,
-            x REAL NOT NULL DEFAULT 0,
-            y REAL NOT NULL DEFAULT 0,
-            z REAL NOT NULL DEFAULT 0,
-            yaw REAL NOT NULL DEFAULT 0,
-            last_seen_at TEXT NOT NULL,
-            PRIMARY KEY(game_id, user_id),
-            FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE CASCADE,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_game_players_activity
-            ON game_players(game_id, last_seen_at DESC);
-        CREATE TABLE IF NOT EXISTS audit_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            actor_id INTEGER,
-            action TEXT NOT NULL,
-            target_type TEXT NOT NULL,
-            target_id INTEGER,
-            details TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL
-        );
-    )SQL");
-    sqlite3_stmt* columns = nullptr;
-    bool has_token = false;
-    bool has_token_hash = false;
-    if (sqlite3_prepare_v2(db, "PRAGMA table_info(sessions)", -1, &columns, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(columns) == SQLITE_ROW) {
-            const unsigned char* name = sqlite3_column_text(columns, 1);
-            if (name) {
-                const std::string column_name(reinterpret_cast<const char*>(name));
-                has_token = has_token || column_name == "token";
-                has_token_hash = has_token_hash || column_name == "token_hash";
+            const glm::vec3 half = part.size * 0.5f;
+            colliders.back() = {
+                {blockPosition.x - half.x, blockPosition.y, blockPosition.z - half.z},
+                {blockPosition.x + half.x, blockPosition.y + part.size.y,
+                 blockPosition.z + half.z},
+            };
+            colliders.back().rotation = part.rotation;
+            if (!hasSpawn && (part.name == "SpawnPlatform" || part.name == "Spawn"))
+            {
+                spawn = part.position + glm::vec3(0.0f, part.size.y * 0.5f, 0.0f);
+                hasSpawn = true;
             }
         }
-        sqlite3_finalize(columns);
-    }
-    if (!has_token_hash)
-        exec_sql("ALTER TABLE sessions ADD COLUMN token_hash TEXT NOT NULL DEFAULT '';");
-    if (has_token) {
-        exec_sql("BEGIN IMMEDIATE");
-        exec_sql("DROP TABLE IF EXISTS sessions_worker_compatible");
-        exec_sql(
-            "CREATE TABLE sessions_worker_compatible ("
-            "token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at TEXT NOT NULL, "
-            "created_at TEXT NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)");
-        sqlite3_stmt* old_sessions = nullptr;
-        sqlite3_stmt* new_session = nullptr;
-        if (sqlite3_prepare_v2(db,
-                "SELECT token, token_hash, user_id, expires_at, created_at FROM sessions",
-                -1, &old_sessions, nullptr) != SQLITE_OK ||
-            sqlite3_prepare_v2(db,
-                "INSERT OR REPLACE INTO sessions_worker_compatible"
-                "(token_hash, user_id, expires_at, created_at) VALUES(?, ?, ?, ?)",
-                -1, &new_session, nullptr) != SQLITE_OK) {
-            if (old_sessions) sqlite3_finalize(old_sessions);
-            if (new_session) sqlite3_finalize(new_session);
-            exec_sql("ROLLBACK");
-            throw std::runtime_error(sqlite3_errmsg(db));
+        return spawn;
+    };
+
+    // The gun and the hands holding it (Assets\Models\gun.glb)
+    ViewModel viewModel(assetDir, "gun.glb");
+
+    Player player;
+    Character character;
+    player.position = glm::vec3(0.0f, 0.0f, 9.0f);
+    player.camera.pitch = 0.0f;   // start looking straight ahead so the sun is in view
+    window.SetCursorCaptured(false);
+    glEnable(GL_DEPTH_TEST);
+
+    Gun gun;
+    std::vector<Impact> impacts;
+    const char* configuredApiUrl = std::getenv("KLYRO_API_URL");
+    const std::string apiUrl = configuredApiUrl
+        ? configuredApiUrl
+        : "https://klyro.lineddots.workers.dev";
+    ApiClient api(apiUrl, apiUrl.rfind("https://", 0) == 0 ? 443 : 8080);
+    klyro::UltimateAntiCheatRuntime antiCheat(api);
+    ApiResult startupResult = api.FetchGames();
+    std::string gameCatalogError = startupResult.ok ? "" : startupResult.message;
+    std::string loginUsername;
+    std::string loginPassword;
+    std::string signupDisplayName;
+    bool authScreen = true;
+    bool signupMode = false;
+    int activeTextField = 0;
+    bool backspaceWasDown = false;
+    std::string authStatus = startupResult.ok ? "" : startupResult.message;
+    bool authStatusIsError = !startupResult.ok;
+#ifdef _WIN32
+    std::string savedToken;
+    std::string sessionStoreError;
+    const AuthSessionLoadStatus sessionLoad =
+        LoadAuthSessionToken(apiUrl, savedToken, sessionStoreError);
+    if (sessionLoad == AuthSessionLoadStatus::Loaded)
+    {
+        api.SetSessionToken(std::move(savedToken));
+        const ApiResult sessionResult = api.FetchMe();
+        if (sessionResult.ok)
+        {
+            authScreen = false;
+            authStatus.clear();
+            authStatusIsError = false;
         }
-        auto read_migration_text = [](sqlite3_stmt* statement, int column) {
-            const unsigned char* value = sqlite3_column_text(statement, column);
-            return value ? std::string(reinterpret_cast<const char*>(value)) : "";
-        };
-        auto bind_migration_text = [](sqlite3_stmt* statement, int index,
-                                      const std::string& value) {
-            sqlite3_bind_text(statement, index, value.c_str(), -1, SQLITE_TRANSIENT);
-        };
-        bool migration_failed = false;
-        int read_status = SQLITE_OK;
-        while ((read_status = sqlite3_step(old_sessions)) == SQLITE_ROW) {
-            std::string token_hash = read_migration_text(old_sessions, 1);
-            if (token_hash.empty())
-                token_hash = sha256(read_migration_text(old_sessions, 0));
-            sqlite3_reset(new_session);
-            sqlite3_clear_bindings(new_session);
-            bind_migration_text(new_session, 1, token_hash);
-            sqlite3_bind_int64(new_session, 2, sqlite3_column_int64(old_sessions, 2));
-            bind_migration_text(new_session, 3, read_migration_text(old_sessions, 3));
-            bind_migration_text(new_session, 4, read_migration_text(old_sessions, 4));
-            if (sqlite3_step(new_session) != SQLITE_DONE) {
-                migration_failed = true;
+        else if (sessionResult.status == 401)
+        {
+            api.ClearSession();
+            std::string deleteError;
+            if (!DeleteAuthSessionToken(deleteError))
+                std::cerr << deleteError << "\n";
+            authStatus = "Your saved sign-in expired; please sign in again";
+            authStatusIsError = false;
+        }
+        else
+        {
+            authStatus = sessionResult.message;
+            authStatusIsError = true;
+        }
+    }
+    else if (sessionLoad == AuthSessionLoadStatus::EndpointMismatch)
+    {
+        authStatus = "Your saved sign-in belongs to a different API";
+        authStatusIsError = false;
+    }
+    else if (sessionLoad == AuthSessionLoadStatus::Error)
+    {
+        authStatus = "Could not load your saved sign-in";
+        authStatusIsError = true;
+        std::cerr << sessionStoreError << "\n";
+    }
+#endif
+    auto saveAuthSession = [&]()
+    {
+        std::string error;
+        if (SaveAuthSessionToken(apiUrl, api.Token(), error))
+            return true;
+
+        authStatus = "Sign-in will not be remembered on this device";
+        authStatusIsError = true;
+        std::cerr << error << "\n";
+#ifdef _WIN32
+        const std::string notice =
+            "Sign-in succeeded, but Klyro could not remember it.\n" + error;
+        MessageBoxA(nullptr, notice.c_str(), "Klyro", MB_OK | MB_ICONWARNING);
+#endif
+        return false;
+    };
+    bool key1WasDown = false;
+    bool fireWasDown = false;
+    bool keyRWasDown = false;
+    bool keyEWasDown = false;
+    bool keyQWasDown = false;
+    bool homeScreen = true;
+    bool escapeWasDown = false;
+    bool shiftWasDown = false;
+    bool mouseWasDown = false;
+    int activePage = 0;
+    nlohmann::json pageMessages = nlohmann::json::array();
+    nlohmann::json pageFriends = nlohmann::json::array();
+    nlohmann::json pageFriendRequests = nlohmann::json::array();
+    nlohmann::json pageUsers = nlohmann::json::array();
+    nlohmann::json pageInventory = nlohmann::json::array();
+    nlohmann::json pageAssets = nlohmann::json::array();
+    nlohmann::json pageGroups = nlohmann::json::array();
+    nlohmann::json pageModerationActions = nlohmann::json::array();
+    std::string messageInput;
+    std::string friendSearch;
+    std::string groupNameInput;
+    std::string groupDescriptionInput;
+    std::string gameNameInput;
+    std::string gameDescriptionInput;
+    int pageTextField = -1;
+    StudioProject studioProject = CreateDefaultStudioProject();
+    int studioSelectedPart = 0;
+    int studioExplorerScroll = 0;
+    int studioScriptScroll = 0;
+    bool studioDraggingPart = false;
+    StudioEditor studioEditor;
+    std::string studioScriptOutput;
+    long long selectedMessageFriend = 0;
+    bool marketplaceSelected = false;
+    std::string pageStatus;
+    bool pageStatusIsError = false;
+    float hitFlash = 0.0f;     // > 0 while the crosshair is red after a hit
+    float bobPhase = 0.0f;
+
+    // --- In-game menu + chat (Roblox style) ---
+    bool menuOpen = false;
+    int menuTab = 1;
+    int menuPlayerScroll = 0;
+    bool shiftLockEnabled = false;
+    bool shiftMouseLocked = true;
+    bool chatOpen = false;           // chat box open and taking keyboard input
+    bool cursorCaptured = false;     // mirrors window.SetCursorCaptured so we only call it on changes
+    bool slashWasDown = false;
+    bool enterWasDown = false;
+    bool fireSuppress = false;       // true after a UI click, until the mouse button is released
+    std::string chatInput;
+    std::vector<std::string> chatLog;   // already wrapped, one entry per line
+    float chatShowTimer = 0.0f;         // recent messages stay visible for a few seconds after chatting
+    const size_t chatMaxInput = 80;
+    const size_t chatLineChars = 40;    // characters per chat line before wrapping
+    const int chatVisibleLines = 8;
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+    bool showDeviceConsent = false;
+    bool deviceConsentDecided = false;
+    bool reportDeviceIdentifier = false;
+    long long pendingGameId = 0;
+#endif
+    std::thread gameLaunchThread;
+    std::mutex gameLaunchMutex;
+    bool gameLaunchPending = false;
+    bool gameLaunchComplete = false;
+    bool gameLaunchSucceeded = false;
+    std::string gameLaunchError;
+    std::string gameLaunchGenre;
+    nlohmann::json gameLaunchResponse = nlohmann::json::object();
+    nlohmann::json gameLaunchProject = nlohmann::json::object();
+    long long gameLaunchGameId = 0;
+    std::thread multiplayerThread;
+    std::atomic<bool> multiplayerStop{true};
+    std::mutex multiplayerMutex;
+    glm::vec3 multiplayerPosition{0.0f};
+    float multiplayerYaw = 0.0f;
+    nlohmann::json multiplayerSnapshot = nlohmann::json::array();
+    std::string multiplayerError;
+    long long activeGameId = 0;
+    std::map<long long, RemoteAvatar> remoteAvatars;
+    bool showMyGames = false;
+    bool customGameEditor = false;
+    long long pendingDeleteGameId = 0;
+
+    auto stopMultiplayer = [&]()
+    {
+        const long long gameId = activeGameId;
+        if (multiplayerThread.joinable())
+        {
+            multiplayerStop.store(true);
+            multiplayerThread.join();
+        }
+        else if (gameId > 0)
+        {
+            const ApiResult leaveResult = api.LeaveGame(gameId);
+            if (!leaveResult.ok)
+            {
+                std::lock_guard<std::mutex> lock(multiplayerMutex);
+                if (multiplayerError.empty())
+                    multiplayerError = leaveResult.message;
+            }
+        }
+        activeGameId = 0;
+        gameBlocks.clear();
+        colliders.clear();
+        blockSandboxMode = false;
+        activeGameGenre.clear();
+        remoteAvatars.clear();
+        std::string error;
+        {
+            std::lock_guard<std::mutex> lock(multiplayerMutex);
+            multiplayerSnapshot = nlohmann::json::array();
+            error = std::move(multiplayerError);
+            multiplayerError.clear();
+        }
+        if (!error.empty())
+        {
+            pageStatus = "Multiplayer: " + error;
+            pageStatusIsError = true;
+        }
+    };
+
+    auto startMultiplayer = [&](long long gameId)
+    {
+        multiplayerStop.store(false);
+        try
+        {
+            multiplayerThread = std::thread([&, gameId]()
+            {
+                bool connectionErrorReported = false;
+                while (!multiplayerStop.load())
+                {
+                    glm::vec3 position;
+                    float yaw = 0.0f;
+                    {
+                        std::lock_guard<std::mutex> lock(multiplayerMutex);
+                        position = multiplayerPosition;
+                        yaw = multiplayerYaw;
+                    }
+                    const ApiResult result = api.SyncGame(
+                        gameId, position.x, position.y, position.z, yaw);
+                    if (!result.ok || !result.data.is_object() ||
+                        !result.data.contains("players") ||
+                        !result.data["players"].is_array())
+                    {
+                        {
+                            std::lock_guard<std::mutex> lock(multiplayerMutex);
+                            if (!connectionErrorReported)
+                                multiplayerError = result.ok
+                                    ? "The server returned invalid player data"
+                                    : result.message;
+                            multiplayerSnapshot = nlohmann::json::array();
+                        }
+                        connectionErrorReported = true;
+                        for (int i = 0; i < 10 && !multiplayerStop.load(); ++i)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        continue;
+                    }
+                    connectionErrorReported = false;
+                    {
+                        std::lock_guard<std::mutex> lock(multiplayerMutex);
+                        multiplayerSnapshot = result.data["players"];
+                    }
+                    for (int i = 0; i < 5 && !multiplayerStop.load(); ++i)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+
+                const ApiResult leaveResult = api.LeaveGame(gameId);
+                if (!leaveResult.ok)
+                {
+                    std::lock_guard<std::mutex> lock(multiplayerMutex);
+                    if (multiplayerError.empty())
+                        multiplayerError = leaveResult.message;
+                }
+            });
+        }
+        catch (const std::system_error& failure)
+        {
+            multiplayerStop.store(true);
+            const ApiResult leaveResult = api.LeaveGame(gameId);
+            pageStatus = std::string("Could not start multiplayer sync: ") + failure.what();
+            if (!leaveResult.ok)
+                pageStatus += "; could not leave game server: " + leaveResult.message;
+            pageStatusIsError = true;
+            activeGameId = 0;
+            return false;
+        }
+        return true;
+    };
+
+    auto enterGame = [&](const glm::vec3& spawnPosition)
+    {
+        player.position = spawnPosition;
+        player.velocity = glm::vec3(0.0f);
+        player.camera.pitch = 0.0f;
+        impacts.clear();
+        pageStatus.clear();
+        homeScreen = false;
+        menuOpen = false;
+        chatOpen = false;
+        fireSuppress = true;
+    };
+
+    auto launchGame = [&](long long gameId, bool includeDeviceIdentifier)
+    {
+        if (gameLaunchPending)
+            return false;
+        if (gameId <= 0)
+        {
+            pageStatus = "Select a game hosted on the server";
+            pageStatusIsError = true;
+            return false;
+        }
+
+        gameLaunchPending = true;
+        std::string genre = "Custom";
+        for (const KlyroGame& game : api.Games())
+        {
+            if (game.id == gameId)
+            {
+                genre = game.genre;
                 break;
             }
         }
-        if (read_status != SQLITE_DONE)
-            migration_failed = true;
-        sqlite3_finalize(old_sessions);
-        sqlite3_finalize(new_session);
-        if (migration_failed) {
-            exec_sql("ROLLBACK");
-            throw std::runtime_error("Could not migrate sessions to Worker-compatible schema");
+        pageStatus = "Starting game...";
+        pageStatusIsError = false;
+        try
+        {
+            gameLaunchThread = std::thread([&, gameId, genre, includeDeviceIdentifier]()
+            {
+                bool succeeded = false;
+                std::string error;
+                nlohmann::json joinResponse = nlohmann::json::object();
+                nlohmann::json projectResponse = nlohmann::json::object();
+                bool joined = false;
+                try
+                {
+                    if (genre == "Studio")
+                    {
+                        const ApiResult projectResult = api.FetchGameProject(gameId);
+                        if (!projectResult.ok)
+                        {
+                            error = projectResult.message;
+                        }
+                        else if (!projectResult.data.is_object() ||
+                                 !projectResult.data.contains("project"))
+                        {
+                            error = "The server returned invalid Studio project data";
+                        }
+                        else
+                        {
+                            StudioProject project;
+                            if (!StudioProject::FromJson(
+                                    projectResult.data["project"], project, error))
+                            {
+                                error = "The server returned an invalid Studio project: " + error;
+                            }
+                            else
+                            {
+                                project.publishedGameId = gameId;
+                                const KlyroScriptResult scriptResult =
+                                    RunKlyroScript(project);
+                                if (!scriptResult.ok)
+                                    error = "KlyroScript error: " + scriptResult.error;
+                                else
+                                    projectResponse = project.ToJson();
+                            }
+                        }
+                    }
+
+                    if (error.empty())
+                    {
+                        const ApiResult joinResult = api.JoinGame(gameId);
+                        joined = joinResult.ok;
+                        if (!joinResult.ok)
+                        {
+                            error = joinResult.message;
+                        }
+                        else if (!joinResult.data.is_object() ||
+                                 !joinResult.data.contains("players") ||
+                                 !joinResult.data["players"].is_array())
+                        {
+                            error = "The server returned invalid game room data";
+                        }
+                        else
+                        {
+                            joinResponse = joinResult.data;
+                        }
+                    }
+                    if (error.empty() &&
+                        !antiCheat.Start(gameId, includeDeviceIdentifier, error))
+                        error = "Anti-cheat could not start: " + error;
+                    succeeded = error.empty();
+                }
+                catch (const std::exception& failure)
+                {
+                    error = std::string("Could not start the game: ") + failure.what();
+                }
+                if (!error.empty() && joined)
+                {
+                    const ApiResult leaveResult = api.LeaveGame(gameId);
+                    if (!leaveResult.ok)
+                        error += "; could not leave game server: " + leaveResult.message;
+                }
+
+                std::lock_guard<std::mutex> lock(gameLaunchMutex);
+                gameLaunchSucceeded = succeeded;
+                gameLaunchError = std::move(error);
+                gameLaunchResponse = std::move(joinResponse);
+                gameLaunchProject = std::move(projectResponse);
+                gameLaunchGameId = gameId;
+                gameLaunchGenre = genre;
+                gameLaunchComplete = true;
+            });
         }
-        exec_sql("DROP TABLE sessions");
-        exec_sql("ALTER TABLE sessions_worker_compatible RENAME TO sessions");
-        exec_sql("COMMIT");
-    }
-    bool has_avatar_color = false;
-    if (sqlite3_prepare_v2(db, "PRAGMA table_info(users)", -1, &columns, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(columns) == SQLITE_ROW) {
-            const unsigned char* name = sqlite3_column_text(columns, 1);
-            if (name && std::string(reinterpret_cast<const char*>(name)) == "avatar_color")
-                has_avatar_color = true;
-        }
-        sqlite3_finalize(columns);
-    }
-    if (!has_avatar_color)
-        exec_sql("ALTER TABLE users ADD COLUMN avatar_color TEXT NOT NULL DEFAULT 'blue';");
-    exec_sql("CREATE UNIQUE INDEX IF NOT EXISTS idx_groups_name_nocase ON groups_table(name COLLATE NOCASE);");
-    exec_sql("CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel, id);");
-    exec_sql("CREATE INDEX IF NOT EXISTS idx_reports_created ON reports(created_at DESC);");
-}
-
-sqlite3_stmt* prepare(const std::string& sql) {
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
-        throw std::runtime_error(sqlite3_errmsg(db));
-    return stmt;
-}
-
-void bind_text(sqlite3_stmt* stmt, int index, const std::string& value) {
-    sqlite3_bind_text(stmt, index, value.c_str(), -1, SQLITE_TRANSIENT);
-}
-
-std::string column_text(sqlite3_stmt* stmt, int index) {
-    const unsigned char* value = sqlite3_column_text(stmt, index);
-    return value ? reinterpret_cast<const char*>(value) : "";
-}
-
-json row_object(sqlite3_stmt* stmt, const std::vector<std::string>& columns) {
-    json row;
-    for (size_t i = 0; i < columns.size(); ++i) {
-        const int column = static_cast<int>(i);
-        const int type = sqlite3_column_type(stmt, column);
-        if (type == SQLITE_INTEGER)
-            row[columns[i]] = sqlite3_column_int64(stmt, column);
-        else if (type == SQLITE_FLOAT)
-            row[columns[i]] = sqlite3_column_double(stmt, column);
-        else if (type == SQLITE_NULL)
-            row[columns[i]] = nullptr;
-        else
-            row[columns[i]] = column_text(stmt, column);
-    }
-    return row;
-}
-
-struct AuthUser {
-    long long id = 0;
-    std::string username;
-    std::string role;
-};
-
-std::optional<AuthUser> authenticate(const httplib::Request& request) {
-    const auto auth = request.get_header_value("Authorization");
-    if (auth.rfind("Bearer ", 0) != 0)
-        return std::nullopt;
-    const std::string token = auth.substr(7);
-    const std::string token_hash = sha256(token);
-    sqlite3_stmt* stmt = prepare(
-        "SELECT u.id, u.username, u.role FROM sessions s "
-        "JOIN users u ON u.id=s.user_id "
-        "WHERE s.token_hash=? AND s.expires_at > ?");
-    bind_text(stmt, 1, token_hash);
-    bind_text(stmt, 2, now_iso());
-    std::optional<AuthUser> result;
-    if (sqlite3_step(stmt) == SQLITE_ROW)
-        result = AuthUser{sqlite3_column_int64(stmt, 0), column_text(stmt, 1), column_text(stmt, 2)};
-    sqlite3_finalize(stmt);
-    return result;
-}
-
-void set_json_response(httplib::Response& response, int status, const json& body) {
-    response.status = status;
-    response.set_content(body.dump(), "application/json");
-}
-
-void success(httplib::Response& response, const json& body = json::object(), int status = 200) {
-    set_json_response(response, status, body);
-}
-
-void error(httplib::Response& response, int status, const std::string& message) {
-    set_json_response(response, status, json{{"error", message}});
-}
-
-bool require_auth(const httplib::Request& request, httplib::Response& response, AuthUser& user) {
-    auto auth = authenticate(request);
-    if (!auth) {
-        error(response, 401, "Authentication required");
-        return false;
-    }
-    user = *auth;
-    return true;
-}
-
-bool require_admin(const httplib::Request& request, httplib::Response& response, AuthUser& user) {
-    if (!require_auth(request, response, user))
-        return false;
-    if (user.role != "admin") {
-        error(response, 403, "Admin access required");
-        return false;
-    }
-    return true;
-}
-
-bool valid_username(const std::string& username) {
-    if (username.size() < 3 || username.size() > 32)
-        return false;
-    for (unsigned char c : username)
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '-'))
+        catch (const std::system_error& failure)
+        {
+            gameLaunchPending = false;
+            pageStatus = std::string("Could not start the game: ") + failure.what();
+            pageStatusIsError = true;
             return false;
-    return true;
-}
-
-json public_user(long long id) {
-    sqlite3_stmt* stmt = prepare(
-        "SELECT id, username, display_name, bio, created_at, avatar_color "
-        "FROM users WHERE id=?");
-    sqlite3_bind_int64(stmt, 1, id);
-    if (sqlite3_step(stmt) != SQLITE_ROW) {
-        sqlite3_finalize(stmt);
-        return nullptr;
-    }
-    json user = row_object(stmt, {"id", "username", "displayName", "bio", "createdAt", "avatarColor"});
-    sqlite3_finalize(stmt);
-    return user;
-}
-
-json private_user(long long id) {
-    sqlite3_stmt* stmt = prepare(
-        "SELECT id, username, display_name, bio, status, balance, role, created_at, avatar_color "
-        "FROM users WHERE id=?");
-    sqlite3_bind_int64(stmt, 1, id);
-    if (sqlite3_step(stmt) != SQLITE_ROW) {
-        sqlite3_finalize(stmt);
-        return nullptr;
-    }
-    json user = row_object(stmt, {"id", "username", "displayName", "bio", "status", "balance", "role", "createdAt", "avatarColor"});
-    sqlite3_finalize(stmt);
-    return user;
-}
-
-void audit_log(long long actor_id, const std::string& action, const std::string& target_type,
-               long long target_id, const std::string& details = "") {
-    sqlite3_stmt* stmt = prepare(
-        "INSERT INTO audit_log(actor_id, action, target_type, target_id, details, created_at) "
-        "VALUES(?, ?, ?, ?, ?, ?)");
-    sqlite3_bind_int64(stmt, 1, actor_id);
-    bind_text(stmt, 2, action);
-    bind_text(stmt, 3, target_type);
-    sqlite3_bind_int64(stmt, 4, target_id);
-    bind_text(stmt, 5, details);
-    bind_text(stmt, 6, now_iso());
-    sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
-}
-
-json game_object(sqlite3_stmt* stmt) {
-    json game = row_object(stmt, {
-        "id", "ownerId", "name", "description", "genre", "isPrivate",
-        "maxPlayers", "visits", "playing", "iconUrl", "placeUrl", "createdAt", "updatedAt"
-    });
-    game["isPrivate"] = sqlite3_column_int(stmt, 5) != 0;
-    return game;
-}
-
-} // namespace
-
-int main(int argc, char** argv) {
-    std::string database = "data/klyro.sqlite";
-    std::string host = "127.0.0.1";
-    std::string asset_directory = "data/assets";
-    std::string asset_base_url;
-    int port = 8080;
-    std::string tls_cert;
-    std::string tls_key;
-    const char* configured_device_secret = std::getenv("DEVICE_ID_HMAC_SECRET");
-    const std::string device_hmac_secret = configured_device_secret
-        ? configured_device_secret : "";
-
-    for (int i = 1; i < argc; ++i) {
-        std::string arg(argv[i]);
-        if (arg == "--port" && i + 1 < argc)
-            port = std::stoi(argv[++i]);
-        else if (arg == "--host" && i + 1 < argc)
-            host = argv[++i];
-        else if (arg == "--database" && i + 1 < argc)
-            database = argv[++i];
-        else if (arg == "--asset-directory" && i + 1 < argc)
-            asset_directory = argv[++i];
-        else if (arg == "--asset-base-url" && i + 1 < argc)
-            asset_base_url = argv[++i];
-        else if (arg == "--tls-cert" && i + 1 < argc)
-            tls_cert = argv[++i];
-        else if (arg == "--tls-key" && i + 1 < argc)
-            tls_key = argv[++i];
-        else if (arg == "--help") {
-            std::cout << "Usage: klyro-backend [--host 127.0.0.1] [--port 8080] "
-                         "[--database data/klyro.sqlite] [--asset-directory data/assets] "
-                         "[--asset-base-url http://127.0.0.1:8080/assets] "
-                         "[--tls-cert cert.pem --tls-key key.pem]\n";
-            return 0;
         }
-    }
-    if (asset_base_url.empty()) {
-        asset_base_url = std::string(tls_cert.empty() ? "http://" : "https://") +
-            "127.0.0.1:" + std::to_string(port) + "/assets";
-    }
+        return true;
+    };
 
-    try {
-        initialize_database(database);
-    } catch (const std::exception& exception) {
-        std::cerr << "Database initialization failed: " << exception.what() << '\n';
-        return 1;
-    }
-
-    std::unique_ptr<httplib::Server> server;
-    if (!tls_cert.empty() || !tls_key.empty()) {
-        if (tls_cert.empty() || tls_key.empty()) {
-            std::cerr << "Both --tls-cert and --tls-key are required\n";
-            return 1;
-        }
-        server = std::make_unique<httplib::SSLServer>(tls_cert.c_str(), tls_key.c_str());
-    } else {
-        server = std::make_unique<httplib::Server>();
-    }
-    server->set_payload_max_length(100 * 1024 * 1024);
-    server->set_pre_routing_handler([](const httplib::Request& request, httplib::Response& response) {
-        response.set_header("X-Content-Type-Options", "nosniff");
-        response.set_header("X-Frame-Options", "DENY");
-        response.set_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
-        response.set_header("Referrer-Policy", "no-referrer");
-        response.set_header("Access-Control-Allow-Origin", "*");
-        response.set_header("Access-Control-Allow-Headers", "Authorization, Content-Type");
-        response.set_header("Access-Control-Allow-Methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS");
-        if (request.method == "OPTIONS") {
-            response.status = 204;
-            return httplib::Server::HandlerResponse::Handled;
-        }
-        return httplib::Server::HandlerResponse::Unhandled;
-    });
-    server->set_error_handler([](const httplib::Request&, httplib::Response& response) {
-        if (response.status == 404)
-            set_json_response(response, 404, json{{"error", "Not found"}});
-        else if (response.status == 413)
-            set_json_response(response, 413, json{{"error", "Payload too large"}});
-    });
-    server->set_keep_alive_max_count(100);
-
-    server->Get("/assets/", [](const httplib::Request&, httplib::Response& response) {
-        error(response, 404, "Asset key is required");
-    });
-
-    server->Get(R"(/assets/(.+))", [asset_directory](const httplib::Request& request,
-                                                      httplib::Response& response) {
-        const std::string object_key = request.matches[1];
-        if (!valid_asset_object_key(object_key)) {
-            error(response, 404, "Asset not found");
-            return;
-        }
-        std::string content_type;
-        std::string etag;
+    auto publishGame = [&](const std::string& name, const std::string& description,
+                           const std::string& genre)
+    {
+        const ApiResult createResult = api.CreateGame(name, description, genre);
+        if (!createResult.ok)
         {
-            std::lock_guard<std::mutex> lock(database_mutex);
-            sqlite3_stmt* stmt = prepare(
-                "SELECT content_type, etag FROM asset_objects WHERE object_key=?");
-            bind_text(stmt, 1, object_key);
-            if (sqlite3_step(stmt) != SQLITE_ROW) {
-                sqlite3_finalize(stmt);
-                error(response, 404, "Asset not found");
-                return;
-            }
-            content_type = column_text(stmt, 0);
-            etag = column_text(stmt, 1);
-            sqlite3_finalize(stmt);
-        }
-        std::ifstream input(std::filesystem::path(asset_directory) / object_key,
-                            std::ios::binary);
-        if (!input) {
-            error(response, 404, "Asset not found");
-            return;
-        }
-        std::ostringstream content;
-        content << input.rdbuf();
-        response.set_content(content.str(), content_type);
-        response.set_header("ETag", "\"" + etag + "\"");
-    });
-
-    server->Get("/health", [](const httplib::Request&, httplib::Response& response) {
-        success(response, {{"status", "ok"}, {"service", "klyro-backend"}, {"time", now_iso()}});
-    });
-
-    server->Get("/", [](const httplib::Request&, httplib::Response& response) {
-        success(response, {
-            {"name", "Klyro Backend"},
-            {"version", "1.0.0"},
-            {"docs", "/api/v1"}
-        });
-    });
-
-    server->Get("/api/v1", [](const httplib::Request&, httplib::Response& response) {
-        success(response, {
-            {"auth", {"/api/v1/auth/signup", "/api/v1/auth/login", "/api/v1/auth/logout"}},
-            {"users", "/api/v1/users"},
-            {"games", "/api/v1/games"},
-            {"gameRooms", {
-                {"join", "/api/v1/games/:id/join"},
-                {"sync", "/api/v1/games/:id/sync"},
-                {"leave", "/api/v1/games/:id/leave"}
-            }},
-            {"assets", "/api/v1/assets"},
-            {"assetUpload", "/api/v1/assets/:id/upload"},
-            {"friends", "/api/v1/friends"},
-            {"groups", "/api/v1/groups"},
-            {"messages", "/api/v1/messages"},
-            {"economy", "/api/v1/economy"},
-            {"moderation", "/api/v1/reports"},
-            {"antiCheat", "/api/v1/anticheat/events"},
-            {"antiCheatDevice", "/api/v1/anticheat/device-id"},
-            {"antiCheatDevices", "/api/v1/admin/anticheat/devices"},
-            {"sanctions", "/api/v1/moderation/me"}
-        });
-    });
-
-    server->Post("/api/v1/auth/signup", [](const httplib::Request& request, httplib::Response& response) {
-        if (!rate_limit(request_key(request, "signup"), 5, std::chrono::hours(1))) {
-            error(response, 429, "Too many signup attempts");
-            return;
-        }
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-
-        if (!body.contains("username") || !body.contains("password"))
-            { error(response, 400, "username and password are required"); return; }
-        const std::string username = body["username"].get<std::string>();
-        const std::string password = body["password"].get<std::string>();
-        if (!valid_username(username)) { error(response, 400, "Invalid username"); return; }
-        if (password.size() < 8 || password.size() > 128) { error(response, 400, "Password must be 8-128 characters"); return; }
-        const std::string display_name = body.value("displayName", username);
-        if (!valid_display_name(display_name)) { error(response, 400, "Invalid display name"); return; }
-
-        std::lock_guard<std::mutex> lock(database_mutex);
-        const std::string salt = random_hex(16);
-        const std::string hash = pbkdf2_hash(password, salt);
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO users(username, display_name, password_salt, password_hash, bio, created_at) "
-            "VALUES(?, ?, ?, ?, '', ?)");
-        bind_text(stmt, 1, username);
-        bind_text(stmt, 2, display_name);
-        bind_text(stmt, 3, salt);
-        bind_text(stmt, 4, hash);
-        bind_text(stmt, 5, now_iso());
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            const bool duplicate =
-                std::string(sqlite3_errmsg(db)).find("UNIQUE") != std::string::npos;
-            sqlite3_finalize(stmt);
-            error(response, duplicate ? 409 : 500,
-                  duplicate ? "Username already exists" : "Could not create user");
-            return;
-        }
-        sqlite3_finalize(stmt);
-        sqlite3_stmt* id_stmt = prepare("SELECT id FROM users WHERE username=?");
-        bind_text(id_stmt, 1, username);
-        sqlite3_step(id_stmt);
-        long long id = sqlite3_column_int64(id_stmt, 0);
-        sqlite3_finalize(id_stmt);
-        success(response, public_user(id), 201);
-    });
-
-    server->Post("/api/v1/auth/login", [](const httplib::Request& request, httplib::Response& response) {
-        if (!rate_limit(request_key(request, "login"), 10, std::chrono::minutes(1))) {
-            error(response, 429, "Too many login attempts");
-            return;
-        }
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("username") || !body.contains("password"))
-            { error(response, 400, "username and password are required"); return; }
-        const std::string username = body["username"].get<std::string>();
-        const std::string password = body["password"].get<std::string>();
-
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT id, password_salt, password_hash, role FROM users WHERE username=?");
-        bind_text(stmt, 1, username);
-        if (sqlite3_step(stmt) != SQLITE_ROW) {
-            sqlite3_finalize(stmt);
-            pbkdf2_hash(password, random_hex(16));
-            error(response, 401, "Invalid credentials");
-            return;
-        }
-        long long id = sqlite3_column_int64(stmt, 0);
-        std::string salt = column_text(stmt, 1);
-        std::string expected = column_text(stmt, 2);
-        std::string role = column_text(stmt, 3);
-        sqlite3_finalize(stmt);
-        if (!verify_password(password, salt, expected)) {
-            error(response, 401, "Invalid credentials");
-            return;
-        }
-        sqlite3_stmt* ban = prepare(
-            "SELECT reason, expires_at FROM moderation_actions "
-            "WHERE target_user_id=? AND action='ban' AND revoked_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at>?) ORDER BY id DESC LIMIT 1");
-        sqlite3_bind_int64(ban, 1, id);
-        bind_text(ban, 2, now_iso());
-        if (sqlite3_step(ban) == SQLITE_ROW) {
-            const std::string reason = column_text(ban, 0);
-            const std::string expires_at = column_text(ban, 1);
-            sqlite3_finalize(ban);
-            success(response, {
-                {"error", "Account is banned"},
-                {"reason", reason},
-                {"expiresAt", expires_at.empty() ? json(nullptr) : json(expires_at)}
-            }, 403);
-            return;
-        }
-        sqlite3_finalize(ban);
-        if (expected.rfind("pbkdf2$100000$", 0) != 0) {
-            const std::string rehashed = pbkdf2_hash(password, salt);
-            sqlite3_stmt* rehash = prepare("UPDATE users SET password_hash=? WHERE id=?");
-            bind_text(rehash, 1, rehashed);
-            sqlite3_bind_int64(rehash, 2, id);
-            sqlite3_step(rehash);
-            sqlite3_finalize(rehash);
+            pageStatus = createResult.message;
+            pageStatusIsError = true;
+            return false;
         }
 
-        const std::string token = random_hex(32);
-        const std::string token_hash = sha256(token);
-        const std::string now = now_iso();
-        // Sessions are valid for 30 days.
-        const std::string expires_at = iso_time(
-            std::chrono::system_clock::now() + std::chrono::hours(24 * 30));
-        exec_sql("DELETE FROM sessions WHERE expires_at <= '" + now + "'");
-        stmt = prepare("INSERT INTO sessions(token_hash, user_id, expires_at, created_at) VALUES(?, ?, ?, ?)");
-        bind_text(stmt, 1, token_hash);
-        sqlite3_bind_int64(stmt, 2, id);
-        bind_text(stmt, 3, expires_at);
-        bind_text(stmt, 4, now);
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 500, "Could not create session");
-            return;
-        }
-        sqlite3_finalize(stmt);
-        exec_sql("UPDATE users SET status='online' WHERE id=" + std::to_string(id));
-        audit_log(id, "login", "user", id);
-        json result = private_user(id);
-        result["token"] = token;
-        result["role"] = role;
-        success(response, result);
-    });
-
-    server->Post("/api/v1/auth/logout", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser user;
-        if (!require_auth(request, response, user))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        const auto auth = request.get_header_value("Authorization");
-        sqlite3_stmt* stmt = prepare("DELETE FROM sessions WHERE token_hash=?");
-        bind_text(stmt, 1, sha256(auth.substr(7)));
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        exec_sql("UPDATE users SET status='offline' WHERE id=" + std::to_string(user.id));
-        success(response, {{"message", "Logged out"}});
-    });
-
-    server->Post("/api/v1/auth/logout-all", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser user;
-        if (!require_auth(request, response, user))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare("DELETE FROM sessions WHERE user_id=?");
-        sqlite3_bind_int64(stmt, 1, user.id);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        exec_sql("UPDATE users SET status='offline' WHERE id=" + std::to_string(user.id));
-        success(response, {{"message", "Logged out everywhere"}});
-    });
-
-    server->Post("/api/v1/auth/change-password", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser user;
-        if (!require_auth(request, response, user))
-            return;
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("currentPassword") || !body.contains("newPassword")) {
-            error(response, 400, "currentPassword and newPassword are required"); return;
-        }
-        const std::string current = body["currentPassword"].get<std::string>();
-        const std::string new_password = body["newPassword"].get<std::string>();
-        if (new_password.size() < 8 || new_password.size() > 128) {
-            error(response, 400, "Password must be 8-128 characters"); return;
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare("SELECT password_salt, password_hash FROM users WHERE id=?");
-        sqlite3_bind_int64(stmt, 1, user.id);
-        if (sqlite3_step(stmt) != SQLITE_ROW) { sqlite3_finalize(stmt); error(response, 404, "User not found"); return; }
-        const std::string salt = column_text(stmt, 0);
-        const std::string stored = column_text(stmt, 1);
-        sqlite3_finalize(stmt);
-        if (!verify_password(current, salt, stored)) { error(response, 401, "Invalid credentials"); return; }
-        const std::string new_salt = random_hex(16);
-        const std::string new_hash = pbkdf2_hash(new_password, new_salt);
-        stmt = prepare("UPDATE users SET password_salt=?, password_hash=? WHERE id=?");
-        bind_text(stmt, 1, new_salt);
-        bind_text(stmt, 2, new_hash);
-        sqlite3_bind_int64(stmt, 3, user.id);
-        if (sqlite3_step(stmt) != SQLITE_DONE) { sqlite3_finalize(stmt); error(response, 500, "Could not change password"); return; }
-        sqlite3_finalize(stmt);
-        stmt = prepare("DELETE FROM sessions WHERE user_id=?");
-        sqlite3_bind_int64(stmt, 1, user.id);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        success(response, {{"message", "Password changed; please log in again"}});
-    });
-
-    server->Get("/api/v1/users/me", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser user;
-        if (!require_auth(request, response, user))
-            return;
-        json result = private_user(user.id);
-        if (result.is_null()) { error(response, 404, "User not found"); return; }
-        success(response, result);
-    });
-
-    server->Get("/api/v1/users", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const std::string search = request.has_param("search") ? request.get_param_value("search") : "";
-        int limit = std::min(100, std::max(1, std::stoi(request.has_param("limit") ? request.get_param_value("limit") : "20")));
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT id, username, display_name, bio, created_at "
-            "FROM users WHERE username LIKE ? COLLATE NOCASE OR display_name LIKE ? COLLATE NOCASE "
-            "LIMIT ?");
-        std::string pattern = "%" + search + "%";
-        bind_text(stmt, 1, pattern);
-        bind_text(stmt, 2, pattern);
-        sqlite3_bind_int(stmt, 3, limit);
-        json users = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            users.push_back(row_object(stmt, {"id", "username", "displayName", "bio", "createdAt"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"users", users}});
-    });
-
-    server->Get(R"(/api/v1/users/(\d+))", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long id = std::stoll(request.matches[1]);
-        json user = public_user(id);
-        if (user.is_null()) { error(response, 404, "User not found"); return; }
-        success(response, user);
-    });
-
-    server->Patch(R"(/api/v1/users/(\d+))", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long id = std::stoll(request.matches[1]);
-        if (auth.id != id && auth.role != "admin") { error(response, 403, "Cannot modify this user"); return; }
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        std::string avatar_color;
-        if (body.contains("avatarColor")) {
-            if (!body["avatarColor"].is_string()) {
-                error(response, 400, "Invalid avatar color"); return;
-            }
-            avatar_color = body["avatarColor"].get<std::string>();
-            if (avatar_color != "blue" && avatar_color != "purple" &&
-                avatar_color != "green" && avatar_color != "red") {
-                error(response, 400, "Invalid avatar color"); return;
-            }
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        if (body.contains("displayName")) {
-            if (!body["displayName"].is_string()) { error(response, 400, "Invalid display name"); return; }
-            const std::string display_name = body["displayName"].get<std::string>();
-            if (!valid_display_name(display_name)) { error(response, 400, "Invalid display name"); return; }
-            sqlite3_stmt* stmt = prepare("UPDATE users SET display_name=? WHERE id=?");
-            bind_text(stmt, 1, display_name);
-            sqlite3_bind_int64(stmt, 2, id);
-            if (sqlite3_step(stmt) != SQLITE_DONE) { sqlite3_finalize(stmt); error(response, 500, "Could not update user"); return; }
-            sqlite3_finalize(stmt);
-        }
-        if (body.contains("bio")) {
-            if (!body["bio"].is_string() || !valid_text(body["bio"].get<std::string>(), 500)) {
-                error(response, 400, "Bio must be at most 500 characters"); return;
-            }
-            sqlite3_stmt* stmt = prepare("UPDATE users SET bio=? WHERE id=?");
-            bind_text(stmt, 1, body["bio"].get<std::string>());
-            sqlite3_bind_int64(stmt, 2, id);
-            sqlite3_step(stmt);
-            sqlite3_finalize(stmt);
-        }
-        if (body.contains("avatarColor")) {
-            sqlite3_stmt* stmt = prepare("UPDATE users SET avatar_color=? WHERE id=?");
-            bind_text(stmt, 1, avatar_color);
-            sqlite3_bind_int64(stmt, 2, id);
-            if (sqlite3_step(stmt) != SQLITE_DONE) {
-                sqlite3_finalize(stmt);
-                error(response, 500, "Could not update avatar");
-                return;
-            }
-            sqlite3_finalize(stmt);
-        }
-        success(response, public_user(id));
-    });
-
-    server->Get("/api/v1/games", [](const httplib::Request& request, httplib::Response& response) {
-        const std::string search = request.has_param("search") ? request.get_param_value("search") : "";
-        int limit = std::min(100, std::max(1, std::stoi(request.has_param("limit") ? request.get_param_value("limit") : "20")));
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, "
-            "(SELECT COUNT(*) FROM game_players gp WHERE gp.game_id=games.id "
-            "AND gp.last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 seconds')) AS playing, "
-            "icon_url, place_url, created_at, updated_at FROM games "
-            "WHERE is_private=0 AND name LIKE ? COLLATE NOCASE ORDER BY playing DESC, visits DESC LIMIT ?");
-        std::string pattern = "%" + search + "%";
-        bind_text(stmt, 1, pattern);
-        sqlite3_bind_int(stmt, 2, limit);
-        json games = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            games.push_back(game_object(stmt));
-        sqlite3_finalize(stmt);
-        success(response, {{"games", games}});
-    });
-
-    server->Post("/api/v1/games", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("name") || body["name"].get<std::string>().empty()) {
-            error(response, 400, "name is required"); return;
-        }
-        const std::string name = body["name"].get<std::string>();
-        const std::string description = body.value("description", "");
-        const std::string icon_url = body.value("iconUrl", "");
-        const std::string place_url = body.value("placeUrl", "");
-        if (!valid_text(name, 100, false) || !valid_text(description, 2000) ||
-            !valid_http_url(icon_url) || !valid_http_url(place_url) ||
-            body.value("maxPlayers", 50) < 1 || body.value("maxPlayers", 50) > 200) {
-            error(response, 400, "Invalid game fields"); return;
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        const std::string now = now_iso();
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO games(owner_id, name, description, genre, is_private, max_players, icon_url, place_url, created_at, updated_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        bind_text(stmt, 2, name);
-        bind_text(stmt, 3, description);
-        bind_text(stmt, 4, body.value("genre", "All"));
-        sqlite3_bind_int(stmt, 5, body.value("isPrivate", false) ? 1 : 0);
-        sqlite3_bind_int(stmt, 6, body.value("maxPlayers", 50));
-        bind_text(stmt, 7, icon_url);
-        bind_text(stmt, 8, place_url);
-        bind_text(stmt, 9, now);
-        bind_text(stmt, 10, now);
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 500, "Could not create game");
-            return;
-        }
-        long long id = sqlite3_last_insert_rowid(db);
-        sqlite3_finalize(stmt);
-        sqlite3_stmt* get = prepare(
-            "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, playing, "
-            "icon_url, place_url, created_at, updated_at FROM games WHERE id=?");
-        sqlite3_bind_int64(get, 1, id);
-        sqlite3_step(get);
-        json game = game_object(get);
-        sqlite3_finalize(get);
-        success(response, game, 201);
-    });
-
-    server->Get(R"(/api/v1/games/(\d+)/project)",
-        [](const httplib::Request& request, httplib::Response& response) {
-            AuthUser auth;
-            if (!require_auth(request, response, auth))
-                return;
-            const long long id = std::stoll(request.matches[1]);
-            std::lock_guard<std::mutex> lock(database_mutex);
-            sqlite3_stmt* game = prepare(
-                "SELECT owner_id, is_private FROM games WHERE id=?");
-            sqlite3_bind_int64(game, 1, id);
-            if (sqlite3_step(game) != SQLITE_ROW) {
-                sqlite3_finalize(game);
-                error(response, 404, "Game not found");
-                return;
-            }
-            const long long owner_id = sqlite3_column_int64(game, 0);
-            const bool is_private = sqlite3_column_int(game, 1) != 0;
-            sqlite3_finalize(game);
-            if (is_private && auth.id != owner_id && auth.role != "admin") {
-                error(response, 404, "Game not found");
-                return;
-            }
-
-            sqlite3_stmt* project = prepare(
-                "SELECT project_json, updated_at FROM game_projects WHERE game_id=?");
-            sqlite3_bind_int64(project, 1, id);
-            if (sqlite3_step(project) != SQLITE_ROW) {
-                sqlite3_finalize(project);
-                error(response, 404, "Game project not found");
-                return;
-            }
-            const auto* project_text = reinterpret_cast<const char*>(
-                sqlite3_column_text(project, 0));
-            const std::string serialized = project_text ? project_text : "";
-            const auto* updated_text = reinterpret_cast<const char*>(
-                sqlite3_column_text(project, 1));
-            const std::string updated_at = updated_text ? updated_text : "";
-            sqlite3_finalize(project);
-            const json project_json = json::parse(serialized, nullptr, false);
-            if (project_json.is_discarded()) {
-                error(response, 500, "Stored game project is invalid");
-                return;
-            }
-            success(response, {{"project", project_json}, {"updatedAt", updated_at}});
-        });
-
-    server->Put(R"(/api/v1/games/(\d+)/project)",
-        [](const httplib::Request& request, httplib::Response& response) {
-            AuthUser auth;
-            if (!require_auth(request, response, auth))
-                return;
-            if (request.body.size() > 262144) {
-                error(response, 413, "Studio project exceeds the 256 KB limit");
-                return;
-            }
-            const long long id = std::stoll(request.matches[1]);
-            json body;
-            try { body = json::parse(request.body); }
-            catch (...) { error(response, 400, "Invalid JSON"); return; }
-            if (!body.is_object() || !body.contains("project") ||
-                !valid_studio_project(body["project"])) {
-                error(response, 400, "Invalid Studio project");
-                return;
-            }
-
-            std::lock_guard<std::mutex> lock(database_mutex);
-            sqlite3_stmt* game = prepare(
-                "SELECT owner_id FROM games WHERE id=?");
-            sqlite3_bind_int64(game, 1, id);
-            if (sqlite3_step(game) != SQLITE_ROW) {
-                sqlite3_finalize(game);
-                error(response, 404, "Game not found");
-                return;
-            }
-            const long long owner_id = sqlite3_column_int64(game, 0);
-            sqlite3_finalize(game);
-            if (auth.id != owner_id && auth.role != "admin") {
-                error(response, 403, "Cannot edit this game");
-                return;
-            }
-
-            sqlite3_stmt* save = prepare(
-                "INSERT INTO game_projects(game_id, project_json, updated_at) VALUES(?, ?, ?) "
-                "ON CONFLICT(game_id) DO UPDATE SET project_json=excluded.project_json, "
-                "updated_at=excluded.updated_at");
-            sqlite3_bind_int64(save, 1, id);
-            bind_text(save, 2, body["project"].dump());
-            const std::string updated_at = now_iso();
-            bind_text(save, 3, updated_at);
-            if (sqlite3_step(save) != SQLITE_DONE) {
-                sqlite3_finalize(save);
-                error(response, 500, "Could not save Studio project");
-                return;
-            }
-            sqlite3_finalize(save);
-            success(response, {{"message", "Project saved"}, {"updatedAt", updated_at}});
-        });
-
-    server->Get(R"(/api/v1/games/(\d+))", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long id = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, playing, "
-            "icon_url, place_url, created_at, updated_at FROM games WHERE id=?");
-        sqlite3_bind_int64(stmt, 1, id);
-        if (sqlite3_step(stmt) != SQLITE_ROW) {
-            sqlite3_finalize(stmt);
-            error(response, 404, "Game not found");
-            return;
-        }
-        const bool is_private = sqlite3_column_int(stmt, 5) != 0;
-        const long long owner_id = sqlite3_column_int64(stmt, 1);
-        if (is_private && auth.id != owner_id && auth.role != "admin") {
-            sqlite3_finalize(stmt);
-            error(response, 404, "Game not found");
-            return;
-        }
-        json game = game_object(stmt);
-        sqlite3_finalize(stmt);
-        success(response, game);
-    });
-
-    server->Patch(R"(/api/v1/games/(\d+))",
-        [](const httplib::Request& request, httplib::Response& response) {
-            AuthUser auth;
-            if (!require_auth(request, response, auth))
-                return;
-            json body;
-            try { body = json::parse(request.body); }
-            catch (...) { error(response, 400, "Invalid JSON"); return; }
-            if (!body.is_object() || !body.contains("name") ||
-                !body["name"].is_string() ||
-                !valid_text(body["name"].get<std::string>(), 100, false) ||
-                (body.contains("description") &&
-                 (!body["description"].is_string() ||
-                  !valid_text(body["description"].get<std::string>(), 2000)))) {
-                error(response, 400, "Invalid game fields");
-                return;
-            }
-
-            const long long id = std::stoll(request.matches[1]);
-            std::lock_guard<std::mutex> lock(database_mutex);
-            sqlite3_stmt* owner = prepare(
-                "SELECT owner_id FROM games WHERE id=?");
-            sqlite3_bind_int64(owner, 1, id);
-            if (sqlite3_step(owner) != SQLITE_ROW) {
-                sqlite3_finalize(owner);
-                error(response, 404, "Game not found");
-                return;
-            }
-            const long long owner_id = sqlite3_column_int64(owner, 0);
-            sqlite3_finalize(owner);
-            if (auth.id != owner_id && auth.role != "admin") {
-                error(response, 403, "Cannot edit this game");
-                return;
-            }
-
-            sqlite3_stmt* update = prepare(
-                "UPDATE games SET name=?, description=?, updated_at=? WHERE id=?");
-            bind_text(update, 1, body["name"].get<std::string>());
-            bind_text(update, 2, body.value("description", ""));
-            const std::string updated_at = now_iso();
-            bind_text(update, 3, updated_at);
-            sqlite3_bind_int64(update, 4, id);
-            if (sqlite3_step(update) != SQLITE_DONE) {
-                sqlite3_finalize(update);
-                error(response, 500, "Could not update game");
-                return;
-            }
-            sqlite3_finalize(update);
-            success(response, {{"message", "Game updated"},
-                               {"updatedAt", updated_at}});
-        });
-
-    server->Post(R"(/api/v1/games/(\d+)/visit)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const std::string visit_rate_key = "game_visit|" + std::to_string(auth.id);
-        if (!rate_limit(visit_rate_key, 60, std::chrono::minutes(1))) {
-            error(response, 429, "Too many visit requests"); return;
-        }
-        const long long id = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* restriction = prepare(
-            "SELECT 1 FROM moderation_actions WHERE target_user_id=? "
-            "AND action='game_restriction' AND revoked_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at>?) LIMIT 1");
-        sqlite3_bind_int64(restriction, 1, auth.id);
-        bind_text(restriction, 2, now_iso());
-        if (sqlite3_step(restriction) == SQLITE_ROW) {
-            sqlite3_finalize(restriction);
-            error(response, 403, "Game access is restricted");
-            return;
-        }
-        sqlite3_finalize(restriction);
-        sqlite3_stmt* stmt = prepare("SELECT owner_id, is_private FROM games WHERE id=?");
-        sqlite3_bind_int64(stmt, 1, id);
-        if (sqlite3_step(stmt) != SQLITE_ROW) {
-            sqlite3_finalize(stmt);
-            error(response, 404, "Game not found");
-            return;
-        }
-        const long long owner_id = sqlite3_column_int64(stmt, 0);
-        const bool is_private = sqlite3_column_int(stmt, 1) != 0;
-        sqlite3_finalize(stmt);
-        if (is_private && auth.id != owner_id) {
-            error(response, 404, "Game not found");
-            return;
-        }
-        exec_sql("BEGIN IMMEDIATE");
-        stmt = prepare(
-            "INSERT INTO game_visits(user_id, game_id, visited_at) VALUES(?, ?, ?) "
-            "ON CONFLICT(user_id, game_id) DO UPDATE SET visited_at=excluded.visited_at");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        sqlite3_bind_int64(stmt, 2, id);
-        bind_text(stmt, 3, now_iso());
-        const bool visit_saved = sqlite3_step(stmt) == SQLITE_DONE;
-        sqlite3_finalize(stmt);
-        if (!visit_saved) {
-            exec_sql("ROLLBACK");
-            error(response, 500, "Could not record game visit");
-            return;
-        }
-        stmt = prepare("UPDATE games SET visits=visits+1 WHERE id=?");
-        sqlite3_bind_int64(stmt, 1, id);
-        const bool game_updated = sqlite3_step(stmt) == SQLITE_DONE;
-        sqlite3_finalize(stmt);
-        if (!game_updated) {
-            exec_sql("ROLLBACK");
-            error(response, 500, "Could not record game visit");
-            return;
-        }
-        exec_sql("COMMIT");
-
-        stmt = prepare("SELECT id, address, port, max_players, player_count FROM game_servers "
-                       "WHERE game_id=? AND status='running' AND player_count < max_players ORDER BY player_count DESC LIMIT 1");
-        sqlite3_bind_int64(stmt, 1, id);
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            json server_info = row_object(stmt, {"id", "address", "port", "maxPlayers", "playerCount"});
-            sqlite3_finalize(stmt);
-            success(response, {{"gameId", id}, {"server", server_info}});
-        } else {
-            sqlite3_finalize(stmt);
-            success(response, {{"gameId", id}, {"server", nullptr}, {"message", "No available server"}});
-        }
-    });
-
-    server->Post(R"(/api/v1/games/(\d+)/join)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        if (!rate_limit("game_join|" + std::to_string(auth.id), 30, std::chrono::minutes(1))) {
-            error(response, 429, "Too many game joins"); return;
-        }
-        const long long id = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* restriction = prepare(
-            "SELECT 1 FROM moderation_actions WHERE target_user_id=? "
-            "AND action='game_restriction' AND revoked_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at>?) LIMIT 1");
-        sqlite3_bind_int64(restriction, 1, auth.id);
-        bind_text(restriction, 2, now_iso());
-        if (sqlite3_step(restriction) == SQLITE_ROW) {
-            sqlite3_finalize(restriction);
-            error(response, 403, "Game access is restricted");
-            return;
-        }
-        sqlite3_finalize(restriction);
-
-        sqlite3_stmt* game = prepare("SELECT owner_id, is_private, max_players FROM games WHERE id=?");
-        sqlite3_bind_int64(game, 1, id);
-        if (sqlite3_step(game) != SQLITE_ROW) {
-            sqlite3_finalize(game);
-            error(response, 404, "Game not found");
-            return;
-        }
-        const long long owner_id = sqlite3_column_int64(game, 0);
-        const bool is_private = sqlite3_column_int(game, 1) != 0;
-        const int max_players = sqlite3_column_int(game, 2);
-        sqlite3_finalize(game);
-        if (is_private && auth.id != owner_id) {
-            error(response, 404, "Game not found");
-            return;
-        }
-
-        const std::string now = now_iso();
-        const std::string active_since = iso_time(
-            std::chrono::system_clock::now() - std::chrono::seconds(15));
-        sqlite3_stmt* stale = prepare("DELETE FROM game_players WHERE game_id=? AND last_seen_at<?");
-        sqlite3_bind_int64(stale, 1, id);
-        bind_text(stale, 2, active_since);
-        const int stale_status = sqlite3_step(stale);
-        sqlite3_finalize(stale);
-        if (stale_status != SQLITE_DONE) {
-            error(response, 500, "Could not clear stale game players");
-            return;
-        }
-
-        sqlite3_stmt* existing = prepare("SELECT 1 FROM game_players WHERE game_id=? AND user_id=?");
-        sqlite3_bind_int64(existing, 1, id);
-        sqlite3_bind_int64(existing, 2, auth.id);
-        const int existing_status = sqlite3_step(existing);
-        const bool already_joined = existing_status == SQLITE_ROW;
-        sqlite3_finalize(existing);
-        if (existing_status != SQLITE_ROW && existing_status != SQLITE_DONE) {
-            error(response, 500, "Could not check game room membership");
-            return;
-        }
-        sqlite3_stmt* count_stmt = prepare("SELECT COUNT(*) FROM game_players WHERE game_id=?");
-        sqlite3_bind_int64(count_stmt, 1, id);
-        const int count_status = sqlite3_step(count_stmt);
-        if (count_status != SQLITE_ROW) {
-            sqlite3_finalize(count_stmt);
-            error(response, 500, "Could not count game room players");
-            return;
-        }
-        const int player_count = sqlite3_column_int(count_stmt, 0);
-        sqlite3_finalize(count_stmt);
-        if (!already_joined && player_count >= max_players) {
-            error(response, 409, "Game server is full");
-            return;
-        }
-
-        exec_sql("BEGIN IMMEDIATE");
-        sqlite3_stmt* join = prepare(
-            "INSERT INTO game_players(game_id, user_id, x, y, z, yaw, last_seen_at) "
-            "VALUES(?, ?, 0, 0, 9, 0, ?) ON CONFLICT(game_id, user_id) DO UPDATE SET "
-            "x=0, y=0, z=9, yaw=0, last_seen_at=excluded.last_seen_at");
-        sqlite3_bind_int64(join, 1, id);
-        sqlite3_bind_int64(join, 2, auth.id);
-        bind_text(join, 3, now);
-        const bool joined = sqlite3_step(join) == SQLITE_DONE;
-        sqlite3_finalize(join);
-        if (!joined) {
-            exec_sql("ROLLBACK");
-            error(response, 500, "Could not join game server");
-            return;
-        }
-        sqlite3_stmt* visit = prepare(
-            "INSERT INTO game_visits(user_id, game_id, visited_at) VALUES(?, ?, ?) "
-            "ON CONFLICT(user_id, game_id) DO UPDATE SET visited_at=excluded.visited_at");
-        sqlite3_bind_int64(visit, 1, auth.id);
-        sqlite3_bind_int64(visit, 2, id);
-        bind_text(visit, 3, now);
-        const bool visit_saved = sqlite3_step(visit) == SQLITE_DONE;
-        sqlite3_finalize(visit);
-        if (!visit_saved) {
-            exec_sql("ROLLBACK");
-            error(response, 500, "Could not record game visit");
-            return;
-        }
-        sqlite3_stmt* increment = prepare("UPDATE games SET visits=visits+1 WHERE id=?");
-        sqlite3_bind_int64(increment, 1, id);
-        const bool visit_counted = sqlite3_step(increment) == SQLITE_DONE;
-        sqlite3_finalize(increment);
-        if (!visit_counted) {
-            exec_sql("ROLLBACK");
-            error(response, 500, "Could not record game visit");
-            return;
-        }
-        exec_sql("COMMIT");
-
-        json players = json::array();
-        sqlite3_stmt* player_rows = prepare(
-            "SELECT gp.user_id, u.display_name, u.avatar_color, gp.x, gp.y, gp.z, gp.yaw "
-            "FROM game_players gp JOIN users u ON u.id=gp.user_id "
-            "WHERE gp.game_id=? AND gp.last_seen_at>=? ORDER BY gp.user_id");
-        sqlite3_bind_int64(player_rows, 1, id);
-        bind_text(player_rows, 2, active_since);
-        int player_status = SQLITE_OK;
-        while ((player_status = sqlite3_step(player_rows)) == SQLITE_ROW) {
-            players.push_back(row_object(player_rows,
-                {"userId", "displayName", "avatarColor", "x", "y", "z", "yaw"}));
-        }
-        sqlite3_finalize(player_rows);
-        if (player_status != SQLITE_DONE) {
-            error(response, 500, "Could not read game room players");
-            return;
-        }
-        success(response, {
-            {"gameId", id},
-            {"server", {{"id", id}, {"maxPlayers", max_players},
-                        {"playerCount", players.size()}}},
-            {"players", players}
-        });
-    });
-
-    server->Post(R"(/api/v1/games/(\d+)/sync)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        if (!rate_limit("game_sync|" + std::to_string(auth.id), 180, std::chrono::minutes(1))) {
-            error(response, 429, "Too many game updates"); return;
-        }
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.is_object() || !body.contains("x") || !body["x"].is_number() ||
-            !body.contains("y") || !body["y"].is_number() ||
-            !body.contains("z") || !body["z"].is_number() ||
-            !body.contains("yaw") || !body["yaw"].is_number()) {
-            error(response, 400, "Player position is required"); return;
-        }
-        const double x = body["x"].get<double>();
-        const double y = body["y"].get<double>();
-        const double z = body["z"].get<double>();
-        const double yaw = body["yaw"].get<double>();
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
-            !std::isfinite(yaw) || std::abs(x) > 10000.0 || std::abs(z) > 10000.0 ||
-            y < -100.0 || y > 1000.0 || std::abs(yaw) > 7.0) {
-            error(response, 400, "Player position is out of range"); return;
-        }
-        const long long id = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* restriction = prepare(
-            "SELECT 1 FROM moderation_actions WHERE target_user_id=? "
-            "AND action='game_restriction' AND revoked_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at>?) LIMIT 1");
-        sqlite3_bind_int64(restriction, 1, auth.id);
-        bind_text(restriction, 2, now_iso());
-        if (sqlite3_step(restriction) == SQLITE_ROW) {
-            sqlite3_finalize(restriction);
-            sqlite3_stmt* remove_player = prepare(
-                "DELETE FROM game_players WHERE game_id=? AND user_id=?");
-            sqlite3_bind_int64(remove_player, 1, id);
-            sqlite3_bind_int64(remove_player, 2, auth.id);
-            sqlite3_step(remove_player);
-            sqlite3_finalize(remove_player);
-            error(response, 403, "Game access is restricted");
-            return;
-        }
-        sqlite3_finalize(restriction);
-        sqlite3_stmt* update = prepare(
-            "UPDATE game_players SET x=?, y=?, z=?, yaw=?, last_seen_at=? "
-            "WHERE game_id=? AND user_id=?");
-        sqlite3_bind_double(update, 1, x);
-        sqlite3_bind_double(update, 2, y);
-        sqlite3_bind_double(update, 3, z);
-        sqlite3_bind_double(update, 4, yaw);
-        bind_text(update, 5, now_iso());
-        sqlite3_bind_int64(update, 6, id);
-        sqlite3_bind_int64(update, 7, auth.id);
-        const bool updated = sqlite3_step(update) == SQLITE_DONE && sqlite3_changes(db) > 0;
-        sqlite3_finalize(update);
-        if (!updated) {
-            error(response, 409, "Join the game server before syncing");
-            return;
-        }
-
-        const std::string active_since = iso_time(
-            std::chrono::system_clock::now() - std::chrono::seconds(15));
-        json players = json::array();
-        sqlite3_stmt* player_rows = prepare(
-            "SELECT gp.user_id, u.display_name, u.avatar_color, gp.x, gp.y, gp.z, gp.yaw "
-            "FROM game_players gp JOIN users u ON u.id=gp.user_id "
-            "WHERE gp.game_id=? AND gp.last_seen_at>=? ORDER BY gp.user_id");
-        sqlite3_bind_int64(player_rows, 1, id);
-        bind_text(player_rows, 2, active_since);
-        int player_status = SQLITE_OK;
-        while ((player_status = sqlite3_step(player_rows)) == SQLITE_ROW) {
-            players.push_back(row_object(player_rows,
-                {"userId", "displayName", "avatarColor", "x", "y", "z", "yaw"}));
-        }
-        sqlite3_finalize(player_rows);
-        if (player_status != SQLITE_DONE) {
-            error(response, 500, "Could not read game room players");
-            return;
-        }
-        success(response, {{"gameId", id}, {"players", players}});
-    });
-
-    server->Post(R"(/api/v1/games/(\d+)/leave)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long id = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* leave = prepare("DELETE FROM game_players WHERE game_id=? AND user_id=?");
-        sqlite3_bind_int64(leave, 1, id);
-        sqlite3_bind_int64(leave, 2, auth.id);
-        if (sqlite3_step(leave) != SQLITE_DONE) {
-            sqlite3_finalize(leave);
-            error(response, 500, "Could not leave game server");
-            return;
-        }
-        sqlite3_finalize(leave);
-        success(response, {{"gameId", id}});
-    });
-
-    server->Delete(R"(/api/v1/games/(\d+))", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long id = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* owner = prepare("SELECT owner_id, is_private FROM games WHERE id=?");
-        sqlite3_bind_int64(owner, 1, id);
-        if (sqlite3_step(owner) != SQLITE_ROW) {
-            sqlite3_finalize(owner);
-            error(response, 404, "Game not found");
-            return;
-        }
-        long long owner_id = sqlite3_column_int64(owner, 0);
-        const bool is_private = sqlite3_column_int(owner, 1) != 0;
-        sqlite3_finalize(owner);
-        if (is_private && auth.id != owner_id && auth.role != "admin") {
-            error(response, 404, "Game not found");
-            return;
-        }
-        if (auth.id != owner_id && auth.role != "admin") { error(response, 403, "Cannot delete this game"); return; }
-        sqlite3_stmt* stmt = prepare("DELETE FROM games WHERE id=?");
-        sqlite3_bind_int64(stmt, 1, id);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        success(response, {{"message", "Game deleted"}});
-    });
-
-    server->Post("/api/v1/assets", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("name") || !body.contains("assetType")) {
-            error(response, 400, "name and assetType are required"); return;
-        }
-        const std::string name = body["name"].get<std::string>();
-        const std::string description = body.value("description", "");
-        const std::string asset_type = body["assetType"].get<std::string>();
-        const std::string content_url = body.value("contentUrl", "");
-        long long price = body.value("price", 0);
-        if (!valid_text(name, 100, false) || !valid_text(description, 2000) ||
-            !valid_text(asset_type, 50, false) || !valid_http_url(content_url) || price < 0 || price > 100000000) {
-            error(response, 400, "Invalid asset fields"); return;
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO assets(creator_id, name, description, asset_type, content_url, price, state, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, 'pending', ?)");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        bind_text(stmt, 2, name);
-        bind_text(stmt, 3, description);
-        bind_text(stmt, 4, asset_type);
-        bind_text(stmt, 5, content_url);
-        sqlite3_bind_int64(stmt, 6, price);
-        bind_text(stmt, 7, now_iso());
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 500, "Could not create asset");
-            return;
-        }
-        long long id = sqlite3_last_insert_rowid(db);
-        sqlite3_finalize(stmt);
-        success(response, {{"id", id}, {"state", "pending"}}, 201);
-    });
-
-    server->Get("/api/v1/assets", [](const httplib::Request& request, httplib::Response& response) {
-        const std::string type = request.has_param("type") ? request.get_param_value("type") : "";
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT id, creator_id, name, description, asset_type, content_url, price, state, created_at "
-            "FROM assets WHERE state='approved' AND (?='' OR asset_type=?) ORDER BY id DESC");
-        bind_text(stmt, 1, type);
-        bind_text(stmt, 2, type);
-        json assets = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            assets.push_back(row_object(stmt, {"id", "creatorId", "name", "description", "assetType", "contentUrl", "price", "state", "createdAt"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"assets", assets}});
-    });
-
-    server->Post(R"(/api/v1/assets/(\d+)/upload)",
-                 [asset_directory, asset_base_url](const httplib::Request& request,
-                                                    httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const std::string upload_rate_key = "asset_upload|" + std::to_string(auth.id);
-        if (!rate_limit(upload_rate_key, 20, std::chrono::hours(1))) {
-            error(response, 429, "Too many asset uploads");
-            return;
-        }
-        const long long asset_id = std::stoll(request.matches[1]);
+        showMyGames = true;
+        customGameEditor = false;
+        pageTextField = -1;
+        const ApiResult gamesResult = api.FetchGames();
+        gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+        if (!gamesResult.ok)
         {
-            std::lock_guard<std::mutex> lock(database_mutex);
-            sqlite3_stmt* stmt = prepare("SELECT creator_id FROM assets WHERE id=?");
-            sqlite3_bind_int64(stmt, 1, asset_id);
-            if (sqlite3_step(stmt) != SQLITE_ROW) {
-                sqlite3_finalize(stmt);
-                error(response, 404, "Asset not found");
-                return;
-            }
-            const long long creator_id = sqlite3_column_int64(stmt, 0);
-            sqlite3_finalize(stmt);
-            if (creator_id != auth.id && auth.role != "admin") {
-                error(response, 403, "Cannot modify this asset");
-                return;
-            }
+            pageStatus = "Game published, but the catalog could not be refreshed: " +
+                gamesResult.message;
+            pageStatusIsError = true;
+            return true;
         }
+        pageStatus = "Game published to the server";
+        pageStatusIsError = false;
+        return true;
+    };
 
-        std::string content_type = request.get_header_value("Content-Type");
-        if (content_type.empty())
-            content_type = "application/octet-stream";
-        bool valid_content_type = valid_text(content_type, 128, false);
-        for (unsigned char character : content_type) {
-            if (character < 0x20 || character == 0x7f)
-                valid_content_type = false;
-        }
-        if (!valid_content_type) {
-            error(response, 400, "Invalid content type");
-            return;
-        }
-
-        const std::string object_key =
-            "assets/" + std::to_string(asset_id) + "/" + random_hex(16);
-        const std::filesystem::path file_path =
-            std::filesystem::path(asset_directory) / object_key;
-        std::error_code file_error;
-        std::filesystem::create_directories(file_path.parent_path(), file_error);
-        if (file_error) {
-            error(response, 500, "Could not store asset");
-            return;
-        }
+    auto publishStudioProject = [&]()
+    {
+        bool createdGame = false;
+        long long gameId = studioProject.publishedGameId;
+        if (gameId <= 0)
         {
-            std::ofstream output(file_path, std::ios::binary | std::ios::trunc);
-            if (!output ||
-                !output.write(request.body.data(),
-                              static_cast<std::streamsize>(request.body.size()))) {
-                output.close();
-                std::filesystem::remove(file_path, file_error);
-                error(response, 500, "Could not store asset");
-                return;
+            const ApiResult createResult = api.CreateGame(
+                studioProject.name, studioProject.description, "Studio");
+            if (!createResult.ok)
+            {
+                pageStatus = createResult.message;
+                pageStatusIsError = true;
+                return false;
             }
+            if (!createResult.data.is_object() ||
+                !createResult.data.contains("id") ||
+                !createResult.data["id"].is_number_integer() ||
+                createResult.data["id"].get<long long>() <= 0)
+            {
+                pageStatus = "The server created a game but returned an invalid game ID";
+                pageStatusIsError = true;
+                return false;
+            }
+            gameId = createResult.data["id"].get<long long>();
+            studioProject.publishedGameId = gameId;
+            createdGame = true;
         }
 
-        std::string base_url = asset_base_url;
-        while (!base_url.empty() && base_url.back() == '/')
-            base_url.pop_back();
-        const std::string content_url = base_url + "/" + object_key;
-        const std::string etag = sha256(request.body);
-        bool saved = false;
+        const ApiResult saveResult = api.SaveGameProject(gameId, studioProject.ToJson());
+        if (!saveResult.ok)
         {
-            std::lock_guard<std::mutex> lock(database_mutex);
-            exec_sql("BEGIN IMMEDIATE");
-            sqlite3_stmt* owner = prepare("SELECT creator_id FROM assets WHERE id=?");
-            sqlite3_bind_int64(owner, 1, asset_id);
-            const bool exists = sqlite3_step(owner) == SQLITE_ROW;
-            const long long creator_id = exists ? sqlite3_column_int64(owner, 0) : 0;
-            sqlite3_finalize(owner);
-            if (!exists || (creator_id != auth.id && auth.role != "admin")) {
-                exec_sql("ROLLBACK");
-                std::filesystem::remove(file_path, file_error);
-                error(response, exists ? 403 : 404,
-                      exists ? "Cannot modify this asset" : "Asset not found");
-                return;
+            pageStatus = "Could not save the game project: " + saveResult.message;
+            if (createdGame)
+            {
+                const ApiResult deleteResult = api.DeleteGame(gameId);
+                if (deleteResult.ok)
+                    studioProject.publishedGameId = 0;
+                else
+                    pageStatus += "; the empty game could not be removed: " +
+                        deleteResult.message;
             }
+            pageStatusIsError = true;
+            return false;
+        }
 
-            sqlite3_stmt* object = prepare(
-                "INSERT INTO asset_objects(object_key, asset_id, content_type, etag, created_at) "
-                "VALUES(?, ?, ?, ?, ?)");
-            bind_text(object, 1, object_key);
-            sqlite3_bind_int64(object, 2, asset_id);
-            bind_text(object, 3, content_type);
-            bind_text(object, 4, etag);
-            bind_text(object, 5, now_iso());
-            const bool object_saved = sqlite3_step(object) == SQLITE_DONE;
-            sqlite3_finalize(object);
-            if (!object_saved) {
-                exec_sql("ROLLBACK");
-                std::filesystem::remove(file_path, file_error);
-                error(response, 500, "Could not store asset");
+        const ApiResult updateResult = api.UpdateGame(
+            gameId, studioProject.name, studioProject.description);
+        if (!updateResult.ok)
+        {
+            pageStatus = "Project saved, but the game listing could not be updated: " +
+                updateResult.message;
+            pageStatusIsError = true;
+            return false;
+        }
+
+        const ApiResult gamesResult = api.FetchGames();
+        gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+        pageStatus = gamesResult.ok
+            ? "Studio game published and saved to the server"
+            : "Studio game saved, but the catalog could not be refreshed: " +
+                  gamesResult.message;
+        pageStatusIsError = !gamesResult.ok;
+        return true;
+    };
+
+    auto readPageList = [&](const ApiResult& result, nlohmann::json& target,
+                            const char* key)
+    {
+        if (!result.ok)
+        {
+            pageStatus = result.message;
+            pageStatusIsError = true;
+            return false;
+        }
+        if (!result.data.is_object() || !result.data.contains(key) ||
+            !result.data[key].is_array())
+        {
+            pageStatus = "The server returned an invalid response";
+            pageStatusIsError = true;
+            return false;
+        }
+        target = result.data[key];
+        return true;
+    };
+
+    auto refreshPage = [&]()
+    {
+        pageStatus.clear();
+        pageStatusIsError = false;
+        if (activePage == 1)
+        {
+            ApiResult userResult = api.FetchMe();
+            if (!userResult.ok)
+            {
+                pageStatus = userResult.message;
+                pageStatusIsError = true;
                 return;
             }
-            sqlite3_stmt* update = prepare("UPDATE assets SET content_url=? WHERE id=?");
-            bind_text(update, 1, content_url);
-            sqlite3_bind_int64(update, 2, asset_id);
-            saved = sqlite3_step(update) == SQLITE_DONE;
-            sqlite3_finalize(update);
-            if (saved)
-                exec_sql("COMMIT");
+            readPageList(api.FetchModerationActions(), pageModerationActions, "actions");
+        }
+        else if (activePage == 2)
+        {
+            readPageList(api.FetchFriends(), pageFriends, "friends");
+            readPageList(api.FetchMessages(selectedMessageFriend == 0 ? "global" : "direct"),
+                         pageMessages, "messages");
+        }
+        else if (activePage == 3)
+        {
+            readPageList(api.FetchFriends(), pageFriends, "friends");
+            readPageList(api.FetchFriendRequests(), pageFriendRequests, "requests");
+        }
+        else if (activePage == 4)
+        {
+            ApiResult result = api.FetchMe();
+            pageStatus = result.ok ? "" : result.message;
+            pageStatusIsError = !result.ok;
+        }
+        else if (activePage == 5)
+        {
+            readPageList(api.FetchInventory(), pageInventory, "assets");
+            if (marketplaceSelected)
+                readPageList(api.FetchAssets(), pageAssets, "assets");
+        }
+        else if (activePage == 6)
+        {
+            readPageList(api.FetchGroups(), pageGroups, "groups");
+        }
+    };
+
+    // Sky / lighting settings
+    const glm::vec3 ambientSky(0.45f, 0.45f, 0.70f);     // colour of the light coming from above
+    const glm::vec3 groundBounce(0.25f, 0.30f, 0.22f);   // colour of light bounced up from the ground
+    const float fogDensity = 0.009f;
+
+    // Direction TOWARDS the sun: in front of you and to the left, fairly low.
+    const glm::vec3 sunDirection = glm::normalize(glm::vec3(-0.45f, 0.36f, -0.82f));
+
+    double lastTime = glfwGetTime();
+
+    while (!window.ShouldClose())
+    {
+        bool launchComplete = false;
+        bool launchSucceeded = false;
+        std::string launchError;
+        std::string launchGenre;
+        nlohmann::json launchResponse = nlohmann::json::object();
+        nlohmann::json launchProject = nlohmann::json::object();
+        long long launchGameId = 0;
+        {
+            std::lock_guard<std::mutex> lock(gameLaunchMutex);
+            if (gameLaunchComplete)
+            {
+                launchComplete = true;
+                launchSucceeded = gameLaunchSucceeded;
+                launchError = std::move(gameLaunchError);
+                launchGenre = std::move(gameLaunchGenre);
+                launchResponse = std::move(gameLaunchResponse);
+                launchProject = std::move(gameLaunchProject);
+                launchGameId = gameLaunchGameId;
+                gameLaunchComplete = false;
+            }
+        }
+        if (launchComplete)
+        {
+            if (gameLaunchThread.joinable())
+                gameLaunchThread.join();
+            gameLaunchPending = false;
+            if (launchSucceeded)
+            {
+                bool sceneReady = true;
+                std::string sceneError;
+                glm::vec3 spawn;
+                if (launchGenre == "Studio")
+                {
+                    StudioProject launchedProject;
+                    if (!StudioProject::FromJson(launchProject, launchedProject, sceneError))
+                    {
+                        sceneReady = false;
+                    }
+                    else
+                    {
+                        launchedProject.publishedGameId = launchGameId;
+                        studioProject = std::move(launchedProject);
+                        spawn = buildStudioWorld(studioProject);
+                    }
+                }
+                else
+                {
+                    spawn = buildGameWorld(launchGenre);
+                }
+
+                if (!sceneReady)
+                {
+                    const ApiResult leaveResult = api.LeaveGame(launchGameId);
+                    pageStatus = "Could not load the game scene: " + sceneError;
+                    if (!leaveResult.ok)
+                        pageStatus += "; could not leave game server: " + leaveResult.message;
+                    pageStatusIsError = true;
+                }
+                else
+                {
+                    activeGameId = launchGameId;
+                    activeGameGenre = launchGenre;
+                    enterGame(spawn);
+                    character.SetShirtColor(AvatarColor(api.CurrentUser().avatarColor));
+                    {
+                        std::lock_guard<std::mutex> lock(multiplayerMutex);
+                        multiplayerPosition = player.position;
+                        multiplayerYaw = 0.0f;
+                        multiplayerSnapshot = launchResponse["players"];
+                        multiplayerError.clear();
+                    }
+                    if (!startMultiplayer(activeGameId))
+                        homeScreen = true;
+                }
+            }
             else
-                exec_sql("ROLLBACK");
-        }
-        if (!saved) {
-            std::filesystem::remove(file_path, file_error);
-            error(response, 500, "Could not store asset");
-            return;
-        }
-        success(response, {{"id", asset_id}, {"contentUrl", content_url}});
-    });
-
-    server->Post(R"(/api/v1/assets/(\d+)/purchase)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long asset_id = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        exec_sql("BEGIN IMMEDIATE");
-        sqlite3_stmt* asset = prepare("SELECT price, state FROM assets WHERE id=?");
-        sqlite3_bind_int64(asset, 1, asset_id);
-        if (sqlite3_step(asset) != SQLITE_ROW) {
-            sqlite3_finalize(asset);
-            exec_sql("ROLLBACK");
-            error(response, 404, "Asset not found");
-            return;
-        }
-        long long price = sqlite3_column_int64(asset, 0);
-        std::string state = column_text(asset, 1);
-        sqlite3_finalize(asset);
-        if (price < 0) { exec_sql("ROLLBACK"); error(response, 500, "Invalid asset price"); return; }
-        if (state != "approved") { exec_sql("ROLLBACK"); error(response, 400, "Asset is not for sale"); return; }
-
-        sqlite3_stmt* balance_stmt = prepare("SELECT balance FROM users WHERE id=?");
-        sqlite3_bind_int64(balance_stmt, 1, auth.id);
-        sqlite3_step(balance_stmt);
-        long long balance = sqlite3_column_int64(balance_stmt, 0);
-        sqlite3_finalize(balance_stmt);
-        if (price > balance) { exec_sql("ROLLBACK"); error(response, 402, "Insufficient balance"); return; }
-
-        sqlite3_stmt* owned = prepare("SELECT 1 FROM inventory WHERE user_id=? AND asset_id=?");
-        sqlite3_bind_int64(owned, 1, auth.id);
-        sqlite3_bind_int64(owned, 2, asset_id);
-        if (sqlite3_step(owned) == SQLITE_ROW) {
-            sqlite3_finalize(owned);
-            exec_sql("ROLLBACK");
-            error(response, 409, "Asset already owned");
-            return;
-        }
-        sqlite3_finalize(owned);
-
-        sqlite3_stmt* stmt = prepare("UPDATE users SET balance=balance-? WHERE id=?");
-        sqlite3_bind_int64(stmt, 1, price);
-        sqlite3_bind_int64(stmt, 2, auth.id);
-        if (sqlite3_step(stmt) != SQLITE_DONE) { sqlite3_finalize(stmt); exec_sql("ROLLBACK"); error(response, 500, "Could not complete purchase"); return; }
-        sqlite3_finalize(stmt);
-        stmt = prepare("INSERT INTO inventory(user_id, asset_id, acquired_at) VALUES(?, ?, ?)");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        sqlite3_bind_int64(stmt, 2, asset_id);
-        bind_text(stmt, 3, now_iso());
-        if (sqlite3_step(stmt) != SQLITE_DONE) { sqlite3_finalize(stmt); exec_sql("ROLLBACK"); error(response, 500, "Could not complete purchase"); return; }
-        sqlite3_finalize(stmt);
-        stmt = prepare("INSERT INTO transactions(user_id, amount, kind, reference, created_at) VALUES(?, ?, 'purchase', ?, ?)");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        sqlite3_bind_int64(stmt, 2, -price);
-        bind_text(stmt, 3, std::to_string(asset_id));
-        bind_text(stmt, 4, now_iso());
-        if (sqlite3_step(stmt) != SQLITE_DONE) { sqlite3_finalize(stmt); exec_sql("ROLLBACK"); error(response, 500, "Could not complete purchase"); return; }
-        sqlite3_finalize(stmt);
-        exec_sql("COMMIT");
-        success(response, {{"message", "Asset purchased"}});
-    });
-
-    server->Get("/api/v1/inventory", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT a.id, a.name, a.asset_type, a.content_url, a.price, i.acquired_at "
-            "FROM inventory i JOIN assets a ON a.id=i.asset_id WHERE i.user_id=?");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        json assets = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            assets.push_back(row_object(stmt, {"id", "name", "assetType", "contentUrl", "price", "acquiredAt"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"assets", assets}});
-    });
-
-    server->Post(R"(/api/v1/friends/(\d+))", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long addressee = std::stoll(request.matches[1]);
-        if (addressee == auth.id) { error(response, 400, "Cannot friend yourself"); return; }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* check = prepare("SELECT id FROM users WHERE id=?");
-        sqlite3_bind_int64(check, 1, addressee);
-        if (sqlite3_step(check) != SQLITE_ROW) {
-            sqlite3_finalize(check);
-            error(response, 404, "User not found");
-            return;
-        }
-        sqlite3_finalize(check);
-        sqlite3_stmt* existing = prepare(
-            "SELECT status FROM friendships WHERE "
-            "(requester_id=? AND addressee_id=?) OR (requester_id=? AND addressee_id=?) LIMIT 1");
-        sqlite3_bind_int64(existing, 1, auth.id);
-        sqlite3_bind_int64(existing, 2, addressee);
-        sqlite3_bind_int64(existing, 3, addressee);
-        sqlite3_bind_int64(existing, 4, auth.id);
-        if (sqlite3_step(existing) == SQLITE_ROW) {
-            const std::string status = column_text(existing, 0);
-            sqlite3_finalize(existing);
-            success(response, {{"status", status}});
-            return;
-        }
-        sqlite3_finalize(existing);
-        const std::string now = now_iso();
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO friendships(requester_id, addressee_id, status, created_at, updated_at) "
-            "VALUES(?, ?, 'pending', ?, ?) "
-            "ON CONFLICT(requester_id, addressee_id) DO NOTHING");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        sqlite3_bind_int64(stmt, 2, addressee);
-        bind_text(stmt, 3, now);
-        bind_text(stmt, 4, now);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        success(response, {{"status", "pending"}}, 201);
-    });
-
-    server->Post(R"(/api/v1/friends/(\d+)/accept)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long requester = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "UPDATE friendships SET status='accepted', updated_at=? WHERE "
-            "(requester_id=? AND addressee_id=?) OR (requester_id=? AND addressee_id=?)");
-        bind_text(stmt, 1, now_iso());
-        sqlite3_bind_int64(stmt, 2, requester);
-        sqlite3_bind_int64(stmt, 3, auth.id);
-        sqlite3_bind_int64(stmt, 4, auth.id);
-        sqlite3_bind_int64(stmt, 5, requester);
-        sqlite3_step(stmt);
-        bool found = sqlite3_changes(db) > 0;
-        sqlite3_finalize(stmt);
-        if (!found) { error(response, 404, "Friend request not found"); return; }
-        success(response, {{"status", "accepted"}});
-    });
-
-    server->Get("/api/v1/friends", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT u.id, u.username, u.display_name, u.status "
-            "FROM friendships f JOIN users u ON u.id = CASE "
-            "WHEN f.requester_id=? THEN f.addressee_id ELSE f.requester_id END "
-            "WHERE (f.requester_id=? OR f.addressee_id=?) AND f.status='accepted'");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        sqlite3_bind_int64(stmt, 2, auth.id);
-        sqlite3_bind_int64(stmt, 3, auth.id);
-        json friends = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            friends.push_back(row_object(stmt, {"id", "username", "displayName", "status"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"friends", friends}});
-    });
-
-    server->Get("/api/v1/friends/requests", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT u.id, u.username, u.display_name, f.created_at "
-            "FROM friendships f JOIN users u ON u.id=f.requester_id "
-            "WHERE f.addressee_id=? AND f.status='pending' ORDER BY f.created_at");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        json requests = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            requests.push_back(row_object(stmt, {"id", "username", "displayName", "createdAt"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"requests", requests}});
-    });
-
-    server->Post("/api/v1/groups", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("name")) { error(response, 400, "name is required"); return; }
-        const std::string name = body["name"].get<std::string>();
-        const std::string description = body.value("description", "");
-        if (!valid_text(name, 100, false) || !valid_text(description, 2000)) {
-            error(response, 400, "Invalid group fields"); return;
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        const std::string now = now_iso();
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO groups_table(owner_id, name, description, member_count, created_at) VALUES(?, ?, ?, 1, ?)");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        bind_text(stmt, 2, name);
-        bind_text(stmt, 3, description);
-        bind_text(stmt, 4, now);
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 409, "Group name already exists");
-            return;
-        }
-        long long id = sqlite3_last_insert_rowid(db);
-        sqlite3_finalize(stmt);
-        stmt = prepare("INSERT INTO group_members(group_id, user_id, role, joined_at) VALUES(?, ?, 'owner', ?)");
-        sqlite3_bind_int64(stmt, 1, id);
-        sqlite3_bind_int64(stmt, 2, auth.id);
-        bind_text(stmt, 3, now);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        success(response, {{"id", id}, {"name", body["name"]}}, 201);
-    });
-
-    server->Get("/api/v1/groups", [](const httplib::Request&, httplib::Response& response) {
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT id, owner_id, name, description, member_count, created_at "
-            "FROM groups_table ORDER BY member_count DESC LIMIT 100");
-        json groups = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            groups.push_back(row_object(stmt, {"id", "ownerId", "name", "description", "memberCount", "createdAt"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"groups", groups}});
-    });
-
-    server->Post(R"(/api/v1/groups/(\d+)/join)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const long long group_id = std::stoll(request.matches[1]);
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* exists = prepare("SELECT 1 FROM groups_table WHERE id=?");
-        sqlite3_bind_int64(exists, 1, group_id);
-        if (sqlite3_step(exists) != SQLITE_ROW) {
-            sqlite3_finalize(exists);
-            error(response, 404, "Group not found");
-            return;
-        }
-        sqlite3_finalize(exists);
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO group_members(group_id, user_id, role, joined_at) VALUES(?, ?, 'member', ?) "
-            "ON CONFLICT(group_id, user_id) DO NOTHING");
-        sqlite3_bind_int64(stmt, 1, group_id);
-        sqlite3_bind_int64(stmt, 2, auth.id);
-        bind_text(stmt, 3, now_iso());
-        sqlite3_step(stmt);
-        bool inserted = sqlite3_changes(db) > 0;
-        sqlite3_finalize(stmt);
-        if (inserted)
-            exec_sql("UPDATE groups_table SET member_count=member_count+1 WHERE id=" + std::to_string(group_id));
-        success(response, {{"message", inserted ? "Joined group" : "Already a member"}});
-    });
-
-    server->Post("/api/v1/messages", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        if (!rate_limit(request_key(request, "message"), 30, std::chrono::minutes(1))) {
-            error(response, 429, "Too many messages"); return;
-        }
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("body") || body["body"].get<std::string>().empty()) {
-            error(response, 400, "body is required"); return;
-        }
-        const std::string message_body = body["body"].get<std::string>();
-        if (!valid_text(message_body, 4000, false)) {
-            error(response, 400, "Message must be 1-4000 characters"); return;
-        }
-        const std::string channel = body.value("channel", "global");
-        if (channel.size() > 100 || (!channel.empty() && channel != "global" && channel != "direct" && channel.rfind("group:", 0) != 0)) {
-            error(response, 400, "Invalid channel"); return;
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* restriction = prepare(
-            "SELECT 1 FROM moderation_actions WHERE target_user_id=? "
-            "AND action='chat_restriction' AND revoked_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at>?) LIMIT 1");
-        sqlite3_bind_int64(restriction, 1, auth.id);
-        bind_text(restriction, 2, now_iso());
-        if (sqlite3_step(restriction) == SQLITE_ROW) {
-            sqlite3_finalize(restriction);
-            error(response, 403, "Chat access is restricted"); return;
-        }
-        sqlite3_finalize(restriction);
-        if (body.contains("recipientId") && !body["recipientId"].is_null()) {
-            const long long recipient = body["recipientId"].get<long long>();
-            sqlite3_stmt* recipient_check = prepare("SELECT 1 FROM users WHERE id=?");
-            sqlite3_bind_int64(recipient_check, 1, recipient);
-            if (sqlite3_step(recipient_check) != SQLITE_ROW) {
-                sqlite3_finalize(recipient_check);
-                error(response, 404, "Recipient not found"); return;
+            {
+                pageStatus = launchError;
+                pageStatusIsError = true;
             }
-            sqlite3_finalize(recipient_check);
-            if (recipient == auth.id || channel != "direct") {
-                error(response, 400, "Direct messages require recipientId and channel=direct"); return;
-            }
-        } else if (channel == "direct") {
-            error(response, 400, "recipientId is required"); return;
         }
-        if (channel.rfind("group:", 0) == 0) {
-            const long long group_id = std::strtoll(channel.substr(6).c_str(), nullptr, 10);
-            sqlite3_stmt* member = prepare("SELECT 1 FROM group_members WHERE group_id=? AND user_id=?");
-            sqlite3_bind_int64(member, 1, group_id);
-            sqlite3_bind_int64(member, 2, auth.id);
-            if (sqlite3_step(member) != SQLITE_ROW) {
-                sqlite3_finalize(member);
-                error(response, 403, "Not a group member"); return;
+
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+        if (homeScreen && !gameLaunchPending && antiCheat.IsRunning())
+            antiCheat.SetGameId(0);
+
+        const std::string antiCheatError = antiCheat.TakeError();
+        if (!antiCheatError.empty())
+        {
+            const std::string message = "Anti-cheat report failed: " + antiCheatError;
+            if (homeScreen)
+            {
+                pageStatus = message;
+                pageStatusIsError = true;
             }
-            sqlite3_finalize(member);
+            else
+            {
+                chatLog.push_back(message);
+                if (chatLog.size() > 100)
+                    chatLog.erase(chatLog.begin());
+                chatShowTimer = 8.0f;
+            }
         }
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO messages(sender_id, recipient_id, channel, body, created_at) VALUES(?, ?, ?, ?, ?)");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        if (body.contains("recipientId") && !body["recipientId"].is_null())
-            sqlite3_bind_int64(stmt, 2, body["recipientId"].get<long long>());
+#endif
+        double now = glfwGetTime();
+        float deltaTime = static_cast<float>(now - lastTime);
+        lastTime = now;
+
+        window.PollEvents();
+        const float scrollDelta = window.ConsumeScrollDelta();
+
+        const int screenWidth = window.GetWidth();
+        const int screenHeight = window.GetHeight();
+
+        glm::vec2 mousePosition = window.GetMousePosition();
+        glm::vec2 mouseDelta = window.GetMouseDelta();
+        bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
+        bool mousePressed = mouseDown && !mouseWasDown;
+        mouseWasDown = mouseDown;
+        if (gameLaunchPending)
+            mousePressed = false;
+        if (!mouseDown)
+        {
+            fireSuppress = false;
+        }
+
+        // --- Full-screen Studio: replaces the old Studio page ---
+        if (homeScreen && activePage == 10 && !gameLaunchPending)
+        {
+            auto drawScene = [&](const Camera& cam)
+            {
+                const glm::mat4 view = cam.GetView();
+                const glm::mat4 projection = cam.GetProjection(window.GetAspect());
+                glViewport(0, 0, screenWidth, screenHeight);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                sky.Draw(view, projection, sunDirection, static_cast<float>(now));
+                shader.Bind();
+                shader.SetMat4("view", view);
+                shader.SetMat4("projection", projection);
+                shader.SetVec3("viewPos", cam.position);
+                shader.SetVec3("lightDir", sunDirection);
+                shader.SetVec3("sunColor", sky.sunColor);
+                shader.SetVec3("skyColor", ambientSky);
+                shader.SetVec3("groundColor", groundBounce);
+                shader.SetVec3("fogColor", sky.horizonColor);
+                shader.SetFloat("fogDensity", fogDensity);
+                shader.SetFloat("fill", 0.0f);
+                glm::mat4 noShadow(0.0f);
+                noShadow[3] = glm::vec4(0.0f, 0.0f, 2.0f, 1.0f);
+                shader.SetMat4("lightSpaceMatrix", noShadow);
+                shader.SetInt("shadowMap", 3);
+                sunShadow.BindTexture(3);
+                groundMaterial.Apply(shader);
+                shader.SetMat4("model", glm::mat4(1.0f));
+                ground->Draw();
+                for (const StudioPart& part : studioProject.parts)
+                {
+                    Material material;
+                    material.color = part.color;
+                    material.specStrength = 0.03f;
+                    material.Apply(shader);
+                    shader.SetMat4("model", BlockMatrix(
+                        {part.position - glm::vec3(0.0f, part.size.y * 0.5f, 0.0f),
+                         part.size, part.color, part.rotation}));
+                    cube->Draw();
+                }
+            };
+            using Action = StudioEditor::Action;
+            const Action action = studioEditor.Frame(window, hud, studioProject, pageStatus,
+                deltaTime, scrollDelta, mouseDelta, mousePressed, drawScene);
+            std::string error;
+            if (action == Action::Save || action == Action::SaveAndExit)
+            {
+                const bool ok = SaveStudioProjectLocally(studioProject, error);
+                pageStatus = ok ? "Project saved in Documents/KlyroStudio" : error;
+                pageStatusIsError = !ok;
+                if (ok) studioEditor.MarkSaved(studioProject);
+                if (ok && action == Action::SaveAndExit) { studioEditor.active = false; activePage = 0; }
+            }
+            else if (action == Action::Exit) { studioEditor.active = false; activePage = 0; }
+            else if (action == Action::Load)
+            {
+                StudioProject loaded;
+                if (LoadStudioProjectLocally(studioProject.name, loaded, error))
+                {
+                    loaded.publishedGameId = studioProject.publishedGameId;
+                    studioProject = std::move(loaded);
+                    studioEditor.selected = -1;
+                    studioEditor.MarkSaved(studioProject);
+                    pageStatus = "Project loaded";
+                }
+                else pageStatus = error;
+            }
+            else if (action == Action::Publish) publishStudioProject();
+            else if (action == Action::PlayTest)
+            {
+                StudioProject testProject = studioProject;
+                const KlyroScriptResult result = RunKlyroScript(testProject);
+                if (result.ok)
+                {
+                    activeGameId = 0;
+                    activeGameGenre = "Studio";
+                    enterGame(buildStudioWorld(testProject));
+                    character.SetShirtColor(AvatarColor(api.CurrentUser().avatarColor));
+                }
+                else pageStatus = "KlyroScript error: " + result.error;
+            }
+            window.SwapBuffers();
+            continue;
+        }
+
+        // --- In-game UI layout (everything scales with the window height) ---
+        const float ui = static_cast<float>(screenHeight) / 720.0f;
+        const float btnSize = 42.0f * ui;
+        const float btnGap = 8.0f * ui;
+        const float btnY = 12.0f * ui;
+        const float menuBtnX = 12.0f * ui;
+        const float chatBtnX = menuBtnX + btnSize + btnGap;
+
+        const float menuNavHeight = 54.0f * ui;
+        const float menuMargin = 18.0f * ui;
+        const float menuInviteY = menuNavHeight + 16.0f * ui;
+        const float menuInviteHeight = 42.0f * ui;
+        const float menuPeopleRowsY = menuInviteY + menuInviteHeight + 10.0f * ui;
+        const float menuPlayerRowHeight = 54.0f * ui;
+        const size_t menuVisiblePlayers = static_cast<size_t>(std::max(
+            1.0f, std::floor((screenHeight - menuPeopleRowsY - menuMargin) /
+                             menuPlayerRowHeight)));
+        const float menuHomeButtonWidth =
+            std::min(360.0f * ui, screenWidth - 2.0f * menuMargin);
+        const float menuHomeButtonHeight = 48.0f * ui;
+        const float menuHomeButtonX = (screenWidth - menuHomeButtonWidth) * 0.5f;
+        const float menuResumeY = screenHeight * 0.42f;
+        const float menuLeaveY = menuResumeY + menuHomeButtonHeight + 16.0f * ui;
+        const float menuSettingsRowY = menuNavHeight + 34.0f * ui;
+        const float menuSettingsToggleX = screenWidth - menuMargin - 120.0f * ui;
+        const float menuSettingsToggleY = menuSettingsRowY + 12.0f * ui;
+
+        const float chatX = 12.0f * ui;
+        const float chatY = btnY + btnSize + 10.0f * ui;
+        const float chatW = 400.0f * ui;
+        const float chatLineH = 20.0f * ui;
+        const float chatBoxH = chatVisibleLines * chatLineH + 12.0f * ui;
+        const float chatInputH = 30.0f * ui;
+
+        auto inside = [&](float x, float y, float w, float h)
+        {
+            return mousePosition.x >= x && mousePosition.x <= x + w &&
+                   mousePosition.y >= y && mousePosition.y <= y + h;
+        };
+
+        nlohmann::json menuPlayerList = nlohmann::json::array();
+        if (activeGameId > 0)
+        {
+            const KlyroUser& currentUser = api.CurrentUser();
+            menuPlayerList.push_back({
+                {"userId", currentUser.id},
+                {"displayName", currentUser.displayName.empty()
+                     ? currentUser.username : currentUser.displayName},
+                {"avatarColor", currentUser.avatarColor},
+                {"isSelf", true},
+            });
+
+            nlohmann::json players;
+            {
+                std::lock_guard<std::mutex> lock(multiplayerMutex);
+                players = multiplayerSnapshot;
+            }
+            if (players.is_array())
+            {
+                for (const auto& entry : players)
+                {
+                    if (!entry.is_object() || !entry.contains("userId") ||
+                        !entry["userId"].is_number_integer() ||
+                        entry["userId"].get<long long>() == currentUser.id)
+                        continue;
+                    menuPlayerList.push_back(entry);
+                }
+            }
+        }
+        const int maxMenuPlayerScroll = std::max(
+            0, static_cast<int>(menuPlayerList.size()) -
+                   static_cast<int>(menuVisiblePlayers));
+        menuPlayerScroll = std::clamp(menuPlayerScroll, 0, maxMenuPlayerScroll);
+        if (menuOpen && menuTab == 1 && scrollDelta != 0.0f)
+        {
+            menuPlayerScroll = std::clamp(
+                menuPlayerScroll + (scrollDelta > 0.0f ? -1 : 1),
+                0, maxMenuPlayerScroll);
+        }
+
+        // --- Escape: close chat, otherwise open/close the menu ---
+        bool escapeDown = window.IsKeyDown(GLFW_KEY_ESCAPE);
+        if (escapeDown && !escapeWasDown && !homeScreen)
+        {
+            if (chatOpen)
+            {
+                chatOpen = false;
+            }
+            else
+            {
+                menuOpen = !menuOpen;
+                if (menuOpen)
+                {
+                    menuTab = 1;
+                    menuPlayerScroll = 0;
+                }
+            }
+        }
+        escapeWasDown = escapeDown;
+
+        // --- "/" or Enter opens chat; Enter while typing sends the message ---
+        bool slashDown = window.IsKeyDown(GLFW_KEY_SLASH);
+        bool enterDown = window.IsKeyDown(GLFW_KEY_ENTER);
+        const bool enterPressed = enterDown && !enterWasDown;
+        bool openedChatThisFrame = false;
+        if (!homeScreen && !menuOpen)
+        {
+            if (!chatOpen && ((slashDown && !slashWasDown) || (enterDown && !enterWasDown)))
+            {
+                chatOpen = true;
+                chatInput.clear();
+                openedChatThisFrame = true;
+            }
+            else if (chatOpen && enterDown && !enterWasDown)
+            {
+                if (!chatInput.empty())
+                {
+                    // TODO: also send to the server once we hook up ApiClient (POST /api/v1/messages)
+                    const KlyroUser& me = api.CurrentUser();
+                    std::string text = (me.displayName.empty() ? std::string("GUEST") : me.displayName) +
+                                       ": " + chatInput;
+                    bool firstLine = true;
+                    while (!text.empty())
+                    {
+                        size_t take = std::min(text.size(), chatLineChars);
+                        chatLog.push_back((firstLine ? "" : "  ") + text.substr(0, take));
+                        text.erase(0, take);
+                        firstLine = false;
+                    }
+                    if (chatLog.size() > 100)
+                    {
+                        chatLog.erase(chatLog.begin(), chatLog.begin() + (chatLog.size() - 100));
+                    }
+                    chatShowTimer = 8.0f;
+                }
+                chatInput.clear();
+                chatOpen = false;
+            }
+        }
+        if (homeScreen && activePage == 10 && pageTextField == 7 &&
+            enterPressed && studioProject.script.size() < 16384)
+        {
+            studioProject.script.push_back('\n');
+            const int lineCount = 1 + static_cast<int>(std::count(
+                studioProject.script.begin(), studioProject.script.end(), '\n'));
+            studioScriptScroll = std::max(0, lineCount - 4);
+        }
+        slashWasDown = slashDown;
+        enterWasDown = enterDown;
+
+        // --- Clicks on the in-game buttons and pause menu ---
+        if (!homeScreen && mousePressed && !cursorCaptured)
+        {
+            if (menuOpen)
+            {
+                const float menuTabWidth =
+                    static_cast<float>(screenWidth) / 6.0f;
+                if (mousePosition.y <= menuNavHeight)
+                {
+                    menuTab = std::clamp(
+                        static_cast<int>(mousePosition.x / menuTabWidth), 0, 5);
+                }
+                else if (menuTab == 0 &&
+                         inside(menuHomeButtonX, menuResumeY, menuHomeButtonWidth,
+                                menuHomeButtonHeight))
+                {
+                    menuOpen = false;
+                }
+                else if (menuTab == 0 &&
+                         inside(menuHomeButtonX, menuLeaveY, menuHomeButtonWidth,
+                                menuHomeButtonHeight))
+                {
+                    stopMultiplayer();
+                    menuOpen = false;
+                    chatOpen = false;
+                    homeScreen = true;
+                }
+                else if (menuTab == 1)
+                {
+                    const float addFriendX =
+                        screenWidth - menuMargin - 132.0f * ui;
+                    const size_t visibleCount = std::min(
+                        menuVisiblePlayers,
+                        menuPlayerList.size() -
+                            std::min(static_cast<size_t>(menuPlayerScroll),
+                                     menuPlayerList.size()));
+                    for (size_t row = 0; row < visibleCount; ++row)
+                    {
+                        const size_t playerIndex =
+                            static_cast<size_t>(menuPlayerScroll) + row;
+                        const float rowY = menuPeopleRowsY +
+                            static_cast<float>(row) * menuPlayerRowHeight;
+                        const auto& playerEntry = menuPlayerList[playerIndex];
+                        if (!playerEntry.value("isSelf", false) &&
+                            inside(addFriendX, rowY, 120.0f * ui,
+                                   menuPlayerRowHeight - 8.0f * ui))
+                        {
+                            const ApiResult result = api.SendFriendRequest(
+                                playerEntry.value("userId", 0LL));
+                            pageStatus = result.ok
+                                ? "Friend request sent"
+                                : result.message;
+                            pageStatusIsError = !result.ok;
+                            break;
+                        }
+                    }
+                }
+                else if (menuTab == 2 &&
+                         inside(menuSettingsToggleX, menuSettingsToggleY,
+                                120.0f * ui, 32.0f * ui))
+                {
+                    shiftLockEnabled = !shiftLockEnabled;
+                    if (shiftLockEnabled)
+                        shiftMouseLocked = true;
+                }
+                mousePressed = false;
+                fireSuppress = true;
+            }
+            else if (inside(menuBtnX, btnY, btnSize, btnSize))
+            {
+                menuOpen = true;
+                menuTab = 1;
+                menuPlayerScroll = 0;
+                chatOpen = false;
+                mousePressed = false;
+                fireSuppress = true;
+            }
+            else if (inside(chatBtnX, btnY, btnSize, btnSize))
+            {
+                chatOpen = !chatOpen;
+                if (chatOpen)
+                {
+                    menuOpen = false;
+                    chatInput.clear();
+                }
+                mousePressed = false;
+                fireSuppress = true;
+            }
+        }
+
+        std::string typedText = window.ConsumeTypedText();
+        if (!typedText.empty())
+        {
+            if (authScreen)
+            {
+                if (activeTextField == 0)
+                    loginUsername += typedText;
+                else if (activeTextField == 1)
+                    loginPassword += typedText;
+                else if (activeTextField == 2)
+                    signupDisplayName += typedText;
+                if (loginUsername.size() > 32) loginUsername.resize(32);
+                if (loginPassword.size() > 128) loginPassword.resize(128);
+                if (signupDisplayName.size() > 32) signupDisplayName.resize(32);
+            }
+            else if (chatOpen && !openedChatThisFrame)
+            {
+                for (char ch : typedText)
+                {
+                    if (ch != '\n' && ch != '\r')
+                        chatInput += ch;
+                }
+                if (chatInput.size() > chatMaxInput) chatInput.resize(chatMaxInput);
+            }
+            else if (homeScreen && pageTextField >= 0)
+            {
+                std::string* field = nullptr;
+                switch (pageTextField)
+                {
+                case 0: field = &messageInput; break;
+                case 1: field = &friendSearch; break;
+                case 2: field = &groupNameInput; break;
+                case 3: field = &groupDescriptionInput; break;
+                case 4: field = &gameNameInput; break;
+                case 5: field = &gameDescriptionInput; break;
+                case 6: field = &studioProject.name; break;
+                case 7: field = &studioProject.script; break;
+                default: break;
+                }
+                if (field)
+                {
+                    for (char ch : typedText)
+                    {
+                        if (ch != '\n' && ch != '\r')
+                            field->push_back(ch);
+                    }
+                    const size_t maxLength = pageTextField == 0 ? 4000 :
+                                             pageTextField == 1 ? 32 :
+                                             pageTextField == 2 || pageTextField == 4 ? 100 :
+                                             pageTextField == 3 || pageTextField == 5 ? 2000 :
+                                             pageTextField == 6 ? 80 :
+                                             pageTextField == 7 ? 16384 : 0;
+                    if (field->size() > maxLength)
+                        field->resize(maxLength);
+                }
+            }
+        }
+
+        bool backspaceDown = window.IsKeyDown(GLFW_KEY_BACKSPACE);
+        if (backspaceDown && !backspaceWasDown)
+        {
+            if (authScreen)
+            {
+                std::string* field = activeTextField == 0 ? &loginUsername :
+                                     activeTextField == 1 ? &loginPassword :
+                                     &signupDisplayName;
+                if (!field->empty())
+                    field->pop_back();
+            }
+            else if (chatOpen && !chatInput.empty())
+            {
+                chatInput.pop_back();
+            }
+            else if (homeScreen && pageTextField >= 0)
+            {
+                std::string* field = nullptr;
+                switch (pageTextField)
+                {
+                case 0: field = &messageInput; break;
+                case 1: field = &friendSearch; break;
+                case 2: field = &groupNameInput; break;
+                case 3: field = &groupDescriptionInput; break;
+                case 4: field = &gameNameInput; break;
+                case 5: field = &gameDescriptionInput; break;
+                case 6: field = &studioProject.name; break;
+                case 7: field = &studioProject.script; break;
+                default: break;
+                }
+                if (field && !field->empty())
+                    field->pop_back();
+            }
+        }
+        backspaceWasDown = backspaceDown;
+        if (homeScreen && activePage == 10)
+        {
+            const int lineCount = 1 + static_cast<int>(std::count(
+                studioProject.script.begin(), studioProject.script.end(), '\n'));
+            studioScriptScroll = std::clamp(
+                studioScriptScroll, 0, std::max(0, lineCount - 4));
+        }
+
+        const bool shiftDown =
+            window.IsKeyDown(GLFW_KEY_LEFT_SHIFT) ||
+            window.IsKeyDown(GLFW_KEY_RIGHT_SHIFT);
+        if (shiftDown && !shiftWasDown && shiftLockEnabled &&
+            !homeScreen && !menuOpen && !chatOpen)
+            shiftMouseLocked = !shiftMouseLocked;
+        shiftWasDown = shiftDown;
+
+        // --- Mouse capture: Alt temporarily frees the cursor; Shift Lock toggles it ---
+        bool altDown = window.IsKeyDown(GLFW_KEY_LEFT_ALT);
+        bool wantCaptured = !homeScreen && !menuOpen && !chatOpen && !altDown &&
+                            (!shiftLockEnabled || shiftMouseLocked);
+        if (wantCaptured != cursorCaptured)
+        {
+            window.SetCursorCaptured(wantCaptured);
+            cursorCaptured = wantCaptured;
+        }
+
+        PlayerInput input;
+        bool fireHeld = false;
+        bool firePressed = false;
+        if (!homeScreen && !menuOpen)    // the menu pauses the game
+        {
+            if (!chatOpen)               // typing in chat must not move the player
+            {
+                if (window.IsKeyDown(GLFW_KEY_W)) input.move.y += 1.0f;
+                if (window.IsKeyDown(GLFW_KEY_S)) input.move.y -= 1.0f;
+                if (window.IsKeyDown(GLFW_KEY_D)) input.move.x += 1.0f;
+                if (window.IsKeyDown(GLFW_KEY_A)) input.move.x -= 1.0f;
+                input.jump = window.IsKeyDown(GLFW_KEY_SPACE);
+                input.sprint = window.IsKeyDown(GLFW_KEY_LEFT_SHIFT);
+            }
+            if (cursorCaptured)
+            {
+                input.look = mouseDelta;
+            }
+            if (!chatOpen)
+            {
+                player.camera.AddZoom(scrollDelta);
+            }
+
+            player.Update(input, deltaTime, colliders);
+            character.Update(player.velocity, deltaTime, player.onGround);
+            viewModel.Update(deltaTime, input.look);
+
+            bool keyR = window.IsKeyDown(GLFW_KEY_R);
+            if (keyR && !keyRWasDown && !chatOpen)
+            {
+                gun.StartReload();
+            }
+            keyRWasDown = keyR;
+
+            bool key1 = window.IsKeyDown(GLFW_KEY_1);
+            if (key1 && !key1WasDown && !chatOpen && !blockSandboxMode)
+            {
+                gun.ToggleEquip();
+            }
+            key1WasDown = key1;
+
+            const bool keyE = window.IsKeyDown(GLFW_KEY_E);
+            const bool keyQ = window.IsKeyDown(GLFW_KEY_Q);
+            if (blockSandboxMode && !chatOpen)
+            {
+                if (keyE && !keyEWasDown)
+                {
+                    const RayHit hit = Raycast(
+                        player.camera.position, player.camera.Forward(), 7.0f, colliders);
+                    if (hit.hit && hit.boxIndex >= 0)
+                    {
+                        const size_t index = static_cast<size_t>(hit.boxIndex);
+                        gameBlocks.erase(gameBlocks.begin() + index);
+                        colliders.erase(colliders.begin() + index);
+                    }
+                }
+                if (keyQ && !keyQWasDown)
+                {
+                    const RayHit hit = Raycast(
+                        player.camera.position, player.camera.Forward(), 7.0f, colliders);
+                    if (hit.hit && hit.boxIndex >= 0)
+                    {
+                        const WorldBlock target = gameBlocks[static_cast<size_t>(hit.boxIndex)];
+                        const glm::vec3 position = target.position + hit.normal;
+                        const Box newBox{position - glm::vec3(0.5f),
+                                         position + glm::vec3(0.5f, 1.0f, 0.5f)};
+                        const Box playerBox{
+                            player.position - glm::vec3(player.radius, 0.0f, player.radius),
+                            player.position + glm::vec3(player.radius, player.height,
+                                                         player.radius)};
+                        const bool overlapsPlayer =
+                            playerBox.min.x < newBox.max.x && playerBox.max.x > newBox.min.x &&
+                            playerBox.min.y < newBox.max.y && playerBox.max.y > newBox.min.y &&
+                            playerBox.min.z < newBox.max.z && playerBox.max.z > newBox.min.z;
+                        const bool overlapsBlock = std::any_of(
+                            colliders.begin(), colliders.end(), [&](const Box& existing)
+                            {
+                                return existing.min.x < newBox.max.x &&
+                                       existing.max.x > newBox.min.x &&
+                                       existing.min.y < newBox.max.y &&
+                                       existing.max.y > newBox.min.y &&
+                                       existing.min.z < newBox.max.z &&
+                                       existing.max.z > newBox.min.z;
+                            });
+                        if (!overlapsPlayer && !overlapsBlock)
+                            addGameBlock(position, glm::vec3(1.0f), target.color);
+                    }
+                }
+            }
+            keyEWasDown = keyE;
+            keyQWasDown = keyQ;
+
+            fireHeld = mouseDown && cursorCaptured && !fireSuppress;
+            firePressed = fireHeld && !fireWasDown;
+            fireWasDown = fireHeld;
+        }
+
+        if (!homeScreen && activeGameId > 0)
+        {
+            const glm::vec3 forward = player.camera.Forward();
+            {
+                std::lock_guard<std::mutex> lock(multiplayerMutex);
+                multiplayerPosition = player.position;
+                multiplayerYaw = std::atan2(-forward.x, -forward.z);
+            }
+
+            nlohmann::json snapshot;
+            {
+                std::lock_guard<std::mutex> lock(multiplayerMutex);
+                snapshot = multiplayerSnapshot;
+            }
+            const auto updateTime = std::chrono::steady_clock::now();
+            std::vector<long long> activeRemoteIds;
+            for (const nlohmann::json& entry : snapshot)
+            {
+                if (!entry.is_object() || !entry.contains("userId") ||
+                    !entry["userId"].is_number_integer() ||
+                    !entry.contains("x") || !entry["x"].is_number() ||
+                    !entry.contains("y") || !entry["y"].is_number() ||
+                    !entry.contains("z") || !entry["z"].is_number() ||
+                    !entry.contains("yaw") || !entry["yaw"].is_number())
+                    continue;
+
+                const long long userId = entry["userId"].get<long long>();
+                if (userId == api.CurrentUser().id)
+                    continue;
+                const glm::vec3 nextPosition(
+                    entry["x"].get<float>(), entry["y"].get<float>(),
+                    entry["z"].get<float>());
+                auto [avatarIt, inserted] = remoteAvatars.try_emplace(userId);
+                RemoteAvatar& avatar = avatarIt->second;
+                if (inserted)
+                {
+                    avatar.position = nextPosition;
+                    avatar.targetPosition = nextPosition;
+                    avatar.lastUpdate = updateTime;
+                    avatar.character.SetShirtColor(AvatarColor(
+                        entry.value("avatarColor", std::string("blue"))));
+                }
+                else if (glm::length(nextPosition - avatar.targetPosition) > 0.01f)
+                {
+                    const float elapsed = std::max(
+                        std::chrono::duration<float>(updateTime - avatar.lastUpdate).count(),
+                        0.1f);
+                    avatar.velocity = (nextPosition - avatar.targetPosition) / elapsed;
+                    const float speed = glm::length(avatar.velocity);
+                    if (speed > 20.0f)
+                        avatar.velocity *= 20.0f / speed;
+                    avatar.targetPosition = nextPosition;
+                    avatar.lastUpdate = updateTime;
+                }
+                avatar.yaw = entry["yaw"].get<float>();
+                avatar.position += (avatar.targetPosition - avatar.position) *
+                    std::clamp(deltaTime * 12.0f, 0.0f, 1.0f);
+                avatar.velocity *= std::exp(-4.0f * std::max(deltaTime, 0.0f));
+                avatar.character.Update(avatar.velocity, deltaTime,
+                                        avatar.position.y <= 0.01f);
+                avatar.character.SetFacingYaw(avatar.yaw);
+                activeRemoteIds.push_back(userId);
+            }
+            for (auto avatarIt = remoteAvatars.begin(); avatarIt != remoteAvatars.end();)
+            {
+                if (std::find(activeRemoteIds.begin(), activeRemoteIds.end(),
+                              avatarIt->first) == activeRemoteIds.end())
+                    avatarIt = remoteAvatars.erase(avatarIt);
+                else
+                    ++avatarIt;
+            }
+        }
+
+        std::string multiplayerNotice;
+        {
+            std::lock_guard<std::mutex> lock(multiplayerMutex);
+            multiplayerNotice = std::move(multiplayerError);
+            multiplayerError.clear();
+        }
+        if (!multiplayerNotice.empty())
+        {
+            const std::string message = "Multiplayer: " + multiplayerNotice;
+            if (homeScreen)
+            {
+                pageStatus = message;
+                pageStatusIsError = true;
+            }
+            else
+            {
+                chatLog.push_back(message);
+                if (chatLog.size() > 100)
+                    chatLog.erase(chatLog.begin());
+                chatShowTimer = 8.0f;
+            }
+        }
+
+        hitFlash = std::max(0.0f, hitFlash - deltaTime);
+        chatShowTimer = std::max(0.0f, chatShowTimer - deltaTime);
+
+        if (!blockSandboxMode && gun.Update(deltaTime, fireHeld, firePressed))
+        {
+            // The shot: a ray from your eye, straight through the crosshair
+            RayHit hit = Raycast(player.camera.position, player.camera.Forward(), gun.range, colliders);
+            if (hit.hit)
+            {
+                impacts.push_back({ hit.point, hit.normal, 0.0f });
+                if (impacts.size() > 120)
+                {
+                    impacts.erase(impacts.begin());
+                }
+                if (hit.boxIndex >= 0)
+                {
+                    hitFlash = 0.15f;    // hit a solid object: flash the crosshair red
+                }
+            }
+
+            // A small kick of the view
+            player.camera.pitch = std::min(player.camera.pitch + 0.45f, 89.0f);
+        }
+
+        for (Impact& impact : impacts)
+        {
+            impact.age += deltaTime;
+        }
+        impacts.erase(std::remove_if(impacts.begin(), impacts.end(),
+                          [](const Impact& impact) { return impact.age > 12.0f; }),
+                      impacts.end());
+
+        // The gun and hands sway while you walk, and breathe gently when you stand still
+        glm::vec2 horizontalVelocity(player.velocity.x, player.velocity.z);
+        float walkSpeed = glm::length(horizontalVelocity);
+        bobPhase += deltaTime * walkSpeed * 1.4f;
+        float bobAmount = player.onGround ? std::min(walkSpeed / 6.0f, 1.0f) : 0.0f;
+        glm::vec3 bob(std::cos(bobPhase) * 0.006f * bobAmount,
+                      std::sin(bobPhase * 2.0f) * 0.006f * bobAmount + std::sin(static_cast<float>(now) * 1.6f) * 0.0025f,
+                      0.0f);
+
+        if (authScreen && mousePressed)
+        {
+            const float panelWidth = std::min(460.0f, screenWidth * 0.75f);
+            const float panelHeight = signupMode ? 430.0f : 390.0f;
+            const float panelX = (screenWidth - panelWidth) * 0.5f;
+            const float panelY = (screenHeight - panelHeight) * 0.5f;
+            const float fieldX = panelX + 60.0f;
+            const float fieldWidth = panelWidth - 120.0f;
+
+            if (mousePosition.x >= fieldX && mousePosition.x <= fieldX + fieldWidth &&
+                mousePosition.y >= panelY + 150.0f && mousePosition.y <= panelY + 190.0f)
+                activeTextField = 0;
+            if (mousePosition.x >= fieldX && mousePosition.x <= fieldX + fieldWidth &&
+                mousePosition.y >= panelY + 210.0f && mousePosition.y <= panelY + 250.0f)
+                activeTextField = 1;
+            if (signupMode &&
+                mousePosition.x >= fieldX && mousePosition.x <= fieldX + fieldWidth &&
+                mousePosition.y >= panelY + 90.0f && mousePosition.y <= panelY + 130.0f)
+                activeTextField = 2;
+
+            if (mousePosition.x >= fieldX && mousePosition.x <= fieldX + fieldWidth &&
+                mousePosition.y >= panelY + panelHeight - 92.0f &&
+                mousePosition.y <= panelY + panelHeight - 52.0f)
+            {
+                ApiResult result;
+                if (signupMode)
+                {
+                    result = api.Signup(loginUsername,
+                                        loginPassword,
+                                        signupDisplayName.empty() ? loginUsername : signupDisplayName);
+                    if (result.ok)
+                    {
+                        result = api.Login(loginUsername, loginPassword);
+                        if (result.ok)
+                        {
+                            authScreen = false;
+                            homeScreen = true;
+                            const bool sessionSaved = saveAuthSession();
+                            authStatus = sessionSaved ? "Signed in" :
+                                "Sign-in will not be remembered on this device";
+                            authStatusIsError = !sessionSaved;
+                            const ApiResult gamesResult = api.FetchGames();
+                            gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                            if (!gamesResult.ok)
+                            {
+                                pageStatus = "Could not load server games: " + gamesResult.message;
+                                pageStatusIsError = true;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    result = api.Login(loginUsername, loginPassword);
+                    if (result.ok)
+                    {
+                        authScreen = false;
+                        homeScreen = true;
+                        const bool sessionSaved = saveAuthSession();
+                        authStatus = sessionSaved ? "Signed in" :
+                            "Sign-in will not be remembered on this device";
+                        authStatusIsError = !sessionSaved;
+                        const ApiResult gamesResult = api.FetchGames();
+                        gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                        if (!gamesResult.ok)
+                        {
+                            pageStatus = "Could not load server games: " + gamesResult.message;
+                            pageStatusIsError = true;
+                        }
+                    }
+                }
+                if (!result.ok)
+                {
+                    authStatus = result.message;
+                    authStatusIsError = true;
+                }
+            }
+
+            if (mousePosition.x >= panelX + 20.0f && mousePosition.x <= panelX + panelWidth - 20.0f &&
+                mousePosition.y >= panelY + panelHeight - 42.0f &&
+                mousePosition.y <= panelY + panelHeight - 18.0f)
+                signupMode = !signupMode;
+
+            mousePressed = false;
+        }
+
+        const float topbarHeight = 64.0f;
+        const float sidebarWidth = 190.0f;
+        const float contentMargin = 28.0f;
+        const float cardGap = 18.0f;
+        const float cardHeight = 170.0f;
+        const float contentWidth = std::max(300.0f,
+                                            static_cast<float>(screenWidth) - sidebarWidth - contentMargin * 2.0f);
+        int cardColumns = std::clamp(static_cast<int>((contentWidth + cardGap) / (220.0f + cardGap)),
+                                     1, 4);
+        const float cardWidth = (contentWidth - cardGap * (cardColumns - 1)) / cardColumns;
+        const float cardStartX = sidebarWidth + contentMargin;
+        const float cardStartY = 180.0f;
+        const float studioToolbarX = cardStartX + 16.0f;
+        const float studioToolbarY = 145.0f;
+        const float studioToolbarGap = 8.0f;
+        const float studioToolbarButtonWidth =
+            (contentWidth - 32.0f - studioToolbarGap * 7.0f) / 8.0f;
+        const float studioViewportX = cardStartX + 16.0f;
+        const float studioViewportY = 190.0f;
+        const float studioViewportWidth =
+            std::max(180.0f, std::min(contentWidth * 0.60f, contentWidth - 230.0f));
+        const float studioViewportHeight = 300.0f;
+        const float studioRightX = studioViewportX + studioViewportWidth + 12.0f;
+        const float studioRightWidth =
+            std::max(180.0f, cardStartX + contentWidth - 16.0f - studioRightX);
+        const float studioScriptX = studioViewportX;
+        const float studioScriptY = 510.0f;
+        const float studioScriptWidth = contentWidth - 32.0f;
+        const float studioScriptHeight = std::max(
+            96.0f, std::min(128.0f, static_cast<float>(screenHeight) - 610.0f));
+        if (homeScreen && activePage == 10 && scrollDelta != 0.0f &&
+            mousePosition.x >= studioRightX &&
+            mousePosition.x <= studioRightX + studioRightWidth &&
+            mousePosition.y >= studioViewportY &&
+            mousePosition.y <= studioViewportY + 100.0f)
+        {
+            const int maximumScroll = std::max(
+                0, static_cast<int>(studioProject.parts.size()) - 4);
+            studioExplorerScroll = std::clamp(
+                studioExplorerScroll + (scrollDelta > 0.0f ? -1 : 1),
+                0, maximumScroll);
+        }
+        if (homeScreen && activePage == 10 && scrollDelta != 0.0f &&
+            mousePosition.x >= studioScriptX &&
+            mousePosition.x <= studioScriptX + studioScriptWidth &&
+            mousePosition.y >= studioScriptY &&
+            mousePosition.y <= studioScriptY + studioScriptHeight)
+        {
+            const int lineCount = 1 + static_cast<int>(std::count(
+                studioProject.script.begin(), studioProject.script.end(), '\n'));
+            const int maximumScroll = std::max(0, lineCount - 4);
+            studioScriptScroll = std::clamp(
+                studioScriptScroll + (scrollDelta > 0.0f ? -1 : 1),
+                0, maximumScroll);
+        }
+
+        const glm::vec3 gameColors[] = {
+            glm::vec3(0.32f, 0.48f, 0.95f),
+            glm::vec3(0.28f, 0.65f, 0.44f),
+            glm::vec3(0.90f, 0.34f, 0.34f),
+            glm::vec3(0.45f, 0.36f, 0.82f),
+            glm::vec3(0.92f, 0.68f, 0.24f),
+            glm::vec3(0.28f, 0.72f, 0.80f),
+            glm::vec3(0.62f, 0.42f, 0.78f),
+            glm::vec3(0.36f, 0.78f, 0.58f),
+        };
+
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+        if (showDeviceConsent && mousePressed)
+        {
+            const float panelWidth = std::min(660.0f, screenWidth * 0.88f);
+            const float panelHeight = 252.0f;
+            const float panelX = (screenWidth - panelWidth) * 0.5f;
+            const float panelY = (screenHeight - panelHeight) * 0.5f;
+            const float buttonY = panelY + 190.0f;
+            const float buttonWidth = (panelWidth - 56.0f) * 0.5f;
+            const float leftButtonX = panelX + 16.0f;
+            const float rightButtonX = leftButtonX + buttonWidth + 24.0f;
+
+            if (mousePosition.x >= leftButtonX &&
+                mousePosition.x <= leftButtonX + buttonWidth &&
+                mousePosition.y >= buttonY && mousePosition.y <= buttonY + 40.0f)
+            {
+                deviceConsentDecided = true;
+                reportDeviceIdentifier = true;
+                showDeviceConsent = false;
+                launchGame(pendingGameId, reportDeviceIdentifier);
+            }
+            else if (mousePosition.x >= rightButtonX &&
+                     mousePosition.x <= rightButtonX + buttonWidth &&
+                     mousePosition.y >= buttonY && mousePosition.y <= buttonY + 40.0f)
+            {
+                deviceConsentDecided = true;
+                reportDeviceIdentifier = false;
+                showDeviceConsent = false;
+                launchGame(pendingGameId, reportDeviceIdentifier);
+            }
+            mousePressed = false;
+        }
+#endif
+
+        if (!authScreen && homeScreen && mousePressed)
+        {
+            if (mousePosition.y >= 16.0f && mousePosition.y <= 48.0f)
+            {
+                if (mousePosition.x >= 220.0f && mousePosition.x <= 300.0f)
+                {
+                    activePage = 0;
+                    pageStatus.clear();
+                    pageTextField = -1;
+                }
+                else if (mousePosition.x >= 340.0f && mousePosition.x <= 470.0f)
+                {
+                    activePage = 5;
+                    marketplaceSelected = true;
+                    pageTextField = -1;
+                    refreshPage();
+                }
+                else if (mousePosition.x >= 500.0f && mousePosition.x <= 575.0f)
+                {
+                    activePage = 9;
+                    pageTextField = -1;
+                }
+                else if (mousePosition.x >= 590.0f && mousePosition.x <= 670.0f)
+                {
+                    activePage = 10;
+                    pageTextField = -1;
+                    pageStatus.clear();
+                }
+            }
+
+            const char* sidebarLabels[] = {
+                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY",
+                "GROUPS", "STUDIO"
+            };
+            for (int i = 0; i < 8; ++i)
+            {
+                float rowY = topbarHeight + 26.0f + i * 54.0f;
+                if (mousePosition.x >= 12.0f && mousePosition.x <= sidebarWidth - 12.0f &&
+                    mousePosition.y >= rowY - 8.0f &&
+                    mousePosition.y <= rowY + 30.0f)
+                {
+                    activePage = i == 0 ? 0 : i == 7 ? 10 : i;
+                    pageTextField = -1;
+                    if (i == 5) marketplaceSelected = false;
+                    refreshPage();
+                }
+            }
+
+            const float refreshX = cardStartX + contentWidth - 112.0f;
+            if (activePage >= 2 && activePage <= 6 &&
+                mousePosition.x >= refreshX && mousePosition.x <= refreshX + 96.0f &&
+                mousePosition.y >= 84.0f && mousePosition.y <= 118.0f)
+            {
+                refreshPage();
+            }
+
+            if (activePage == 2)
+            {
+                const float paneX = cardStartX + 16.0f;
+                const float paneWidth = 210.0f;
+                const float inputY = screenHeight - 128.0f;
+                if (mousePosition.x >= paneX && mousePosition.x <= paneX + paneWidth &&
+                    mousePosition.y >= 154.0f && mousePosition.y <= 188.0f)
+                {
+                    selectedMessageFriend = 0;
+                    refreshPage();
+                }
+                for (size_t i = 0; i < pageFriends.size() && i < 8; ++i)
+                {
+                    const float rowY = 198.0f + static_cast<float>(i) * 38.0f;
+                    if (mousePosition.x >= paneX && mousePosition.x <= paneX + paneWidth &&
+                        mousePosition.y >= rowY && mousePosition.y <= rowY + 32.0f)
+                    {
+                        selectedMessageFriend = pageFriends[i].value("id", 0LL);
+                        refreshPage();
+                        break;
+                    }
+                }
+                if (mousePosition.x >= cardStartX + 250.0f &&
+                    mousePosition.x <= cardStartX + contentWidth - 112.0f &&
+                    mousePosition.y >= inputY && mousePosition.y <= inputY + 42.0f)
+                    pageTextField = 0;
+                else if (mousePosition.x >= cardStartX + contentWidth - 100.0f &&
+                         mousePosition.x <= cardStartX + contentWidth - 16.0f &&
+                         mousePosition.y >= inputY && mousePosition.y <= inputY + 42.0f &&
+                         !messageInput.empty())
+                {
+                    ApiResult result = api.SendChatMessage(
+                        messageInput,
+                        selectedMessageFriend == 0 ? "global" : "direct",
+                        selectedMessageFriend);
+                    if (result.ok)
+                    {
+                        messageInput.clear();
+                        pageTextField = -1;
+                        if (readPageList(api.FetchMessages(
+                                             selectedMessageFriend == 0 ? "global" : "direct"),
+                                         pageMessages, "messages"))
+                        {
+                            pageStatus = "Message sent";
+                            pageStatusIsError = false;
+                        }
+                        else
+                        {
+                            pageStatus = "Message sent; " + pageStatus;
+                        }
+                    }
+                    else
+                    {
+                        pageStatus = result.message;
+                        pageStatusIsError = true;
+                    }
+                    pageTextField = -1;
+                }
+            }
+            else if (activePage == 3)
+            {
+                const float searchX = cardStartX + 20.0f;
+                const float searchY = 154.0f;
+                if (mousePosition.x >= searchX && mousePosition.x <= searchX + 268.0f &&
+                    mousePosition.y >= searchY && mousePosition.y <= searchY + 36.0f)
+                    pageTextField = 1;
+                else if (mousePosition.x >= searchX + 278.0f &&
+                         mousePosition.x <= searchX + 374.0f &&
+                         mousePosition.y >= searchY && mousePosition.y <= searchY + 36.0f)
+                {
+                    pageStatus.clear();
+                    pageStatusIsError = false;
+                    readPageList(api.SearchUsers(friendSearch), pageUsers, "users");
+                    pageTextField = -1;
+                }
+                const float leftActionX = cardStartX + 320.0f;
+                for (size_t i = 0; i < pageUsers.size() && i < 4; ++i)
+                {
+                    const float rowY = 226.0f + static_cast<float>(i) * 38.0f;
+                    if (mousePosition.x >= leftActionX && mousePosition.x <= leftActionX + 78.0f &&
+                        mousePosition.y >= rowY && mousePosition.y <= rowY + 30.0f)
+                    {
+                        if (pageUsers[i].value("id", 0LL) == api.CurrentUser().id)
+                            continue;
+                        ApiResult result = api.SendFriendRequest(pageUsers[i].value("id", 0LL));
+                        if (result.ok)
+                        {
+                            refreshPage();
+                            pageTextField = -1;
+                            if (!pageStatusIsError)
+                            {
+                                pageStatus = result.data.value("status", "Friend request sent");
+                                pageStatusIsError = false;
+                            }
+                        }
+                        else
+                        {
+                            pageStatus = result.message;
+                            pageStatusIsError = true;
+                        }
+                        break;
+                    }
+                }
+                const float requestActionX = cardStartX + contentWidth * 0.91f - 76.0f;
+                for (size_t i = 0; i < pageFriendRequests.size() && i < 4; ++i)
+                {
+                    const float rowY = 408.0f + static_cast<float>(i) * 38.0f;
+                    if (mousePosition.x >= requestActionX && mousePosition.x <= requestActionX + 76.0f &&
+                        mousePosition.y >= rowY && mousePosition.y <= rowY + 30.0f)
+                    {
+                        ApiResult result = api.AcceptFriendRequest(
+                            pageFriendRequests[i].value("id", 0LL));
+                        if (result.ok)
+                        {
+                            refreshPage();
+                            pageTextField = -1;
+                            if (!pageStatusIsError)
+                            {
+                                pageStatus = "Friend request accepted";
+                                pageStatusIsError = false;
+                            }
+                        }
+                        else
+                        {
+                            pageStatus = result.message;
+                            pageStatusIsError = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            else if (activePage == 4)
+            {
+                const glm::vec2 swatchOrigin(cardStartX + contentWidth * 0.56f, 238.0f);
+                static const char* colors[] = {"blue", "purple", "green", "red"};
+                for (int i = 0; i < 4; ++i)
+                {
+                    const float x = swatchOrigin.x + i * 58.0f;
+                    if (mousePosition.x >= x && mousePosition.x <= x + 42.0f &&
+                        mousePosition.y >= swatchOrigin.y && mousePosition.y <= swatchOrigin.y + 42.0f)
+                    {
+                        ApiResult result = api.UpdateAvatarColor(colors[i]);
+                        pageStatus = result.ok ? "Avatar appearance saved" : result.message;
+                        pageStatusIsError = !result.ok;
+                        break;
+                    }
+                }
+            }
+            else if (activePage == 5)
+            {
+                if (mousePosition.x >= cardStartX + 20.0f &&
+                    mousePosition.x <= cardStartX + 142.0f &&
+                    mousePosition.y >= 150.0f && mousePosition.y <= 186.0f)
+                {
+                    marketplaceSelected = false;
+                    pageTextField = -1;
+                    refreshPage();
+                }
+                else if (mousePosition.x >= cardStartX + 154.0f &&
+                         mousePosition.x <= cardStartX + 286.0f &&
+                         mousePosition.y >= 150.0f && mousePosition.y <= 186.0f)
+                {
+                    marketplaceSelected = true;
+                    pageTextField = -1;
+                    refreshPage();
+                }
+                if (marketplaceSelected)
+                {
+                    const float buyX = cardStartX + contentWidth - 104.0f;
+                    for (size_t i = 0; i < pageAssets.size() && i < 7; ++i)
+                    {
+                        const float rowY = 206.0f + static_cast<float>(i) * 52.0f;
+                        if (mousePosition.x >= buyX && mousePosition.x <= buyX + 84.0f &&
+                            mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f)
+                        {
+                            bool owned = false;
+                            for (const auto& item : pageInventory)
+                                owned = owned || item.value("id", 0LL) ==
+                                                 pageAssets[i].value("id", 0LL);
+                            if (owned)
+                            {
+                                pageStatus = "You already own this item";
+                                pageStatusIsError = false;
+                                break;
+                            }
+                            ApiResult result = api.PurchaseAsset(pageAssets[i].value("id", 0LL));
+                            if (result.ok)
+                            {
+                                refreshPage();
+                                if (!pageStatusIsError)
+                                {
+                                    pageStatus = "Item purchased";
+                                    pageStatusIsError = false;
+                                }
+                            }
+                            else
+                            {
+                                pageStatus = result.message;
+                                pageStatusIsError = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            else if (activePage == 6)
+            {
+                const float formX = cardStartX + contentWidth * 0.57f;
+                if (mousePosition.x >= formX && mousePosition.x <= formX + contentWidth * 0.38f &&
+                    mousePosition.y >= 178.0f && mousePosition.y <= 216.0f)
+                    pageTextField = 2;
+                else if (mousePosition.x >= formX && mousePosition.x <= formX + contentWidth * 0.38f &&
+                         mousePosition.y >= 233.0f && mousePosition.y <= 271.0f)
+                    pageTextField = 3;
+                else if (mousePosition.x >= formX && mousePosition.x <= formX + 120.0f &&
+                         mousePosition.y >= 290.0f && mousePosition.y <= 330.0f)
+                {
+                    ApiResult result = api.CreateGroup(groupNameInput, groupDescriptionInput);
+                    if (result.ok)
+                    {
+                        groupNameInput.clear();
+                        groupDescriptionInput.clear();
+                        refreshPage();
+                        if (!pageStatusIsError)
+                        {
+                            pageStatus = "Group created";
+                            pageStatusIsError = false;
+                        }
+                    }
+                    else
+                    {
+                        pageStatus = result.message;
+                        pageStatusIsError = true;
+                    }
+                    pageTextField = -1;
+                }
+                const float joinX = cardStartX + contentWidth * 0.42f;
+                for (size_t i = 0; i < pageGroups.size() && i < 7; ++i)
+                {
+                    const float rowY = 194.0f + static_cast<float>(i) * 52.0f;
+                    if (mousePosition.x >= joinX && mousePosition.x <= joinX + 82.0f &&
+                        mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f)
+                    {
+                        ApiResult result = api.JoinGroup(pageGroups[i].value("id", 0LL));
+                        refreshPage();
+                        pageTextField = -1;
+                        if (result.ok && !pageStatusIsError)
+                            pageStatus = result.message;
+                        else if (!result.ok)
+                        {
+                            pageStatus = result.message;
+                            pageStatusIsError = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            else if (activePage == 10)
+            {
+                studioDraggingPart = false;
+                pageTextField = -1;
+                const float buttonY = studioToolbarY;
+                const float buttonHeight = 34.0f;
+                const float toolbarWidth =
+                    studioToolbarButtonWidth * 8.0f + studioToolbarGap * 7.0f;
+                if (mousePosition.y >= buttonY &&
+                    mousePosition.y <= buttonY + buttonHeight &&
+                    mousePosition.x >= studioToolbarX &&
+                    mousePosition.x <= studioToolbarX + toolbarWidth)
+                {
+                    const int buttonIndex = std::clamp(
+                        static_cast<int>((mousePosition.x - studioToolbarX) /
+                            (studioToolbarButtonWidth + studioToolbarGap)),
+                        0, 7);
+                    if (buttonIndex == 0)
+                    {
+                        if (studioProject.parts.size() >= 256)
+                        {
+                            pageStatus = "Project has reached the 256-part limit";
+                            pageStatusIsError = true;
+                        }
+                        else
+                        {
+                            size_t partNumber = studioProject.parts.size() + 1;
+                            std::string name;
+                            do
+                            {
+                                name = "Part" + std::to_string(partNumber++);
+                            }
+                            while (std::any_of(
+                                studioProject.parts.begin(), studioProject.parts.end(),
+                                [&](const StudioPart& part) { return part.name == name; }));
+                            studioProject.parts.push_back({
+                                name, {0.0f, 0.5f, 0.0f}, {2.0f, 1.0f, 2.0f},
+                                glm::vec3(0.0f), {0.25f, 0.72f, 0.48f},
+                            });
+                            studioSelectedPart =
+                                static_cast<int>(studioProject.parts.size()) - 1;
+                            studioExplorerScroll = std::max(
+                                0, static_cast<int>(studioProject.parts.size()) - 4);
+                            pageStatus = "Added " + name;
+                            pageStatusIsError = false;
+                        }
+                    }
+                    else if (buttonIndex == 1)
+                    {
+                        if (studioSelectedPart >= 0 &&
+                            static_cast<size_t>(studioSelectedPart) <
+                                studioProject.parts.size())
+                        {
+                            studioProject.parts.erase(
+                                studioProject.parts.begin() + studioSelectedPart);
+                            studioSelectedPart = studioProject.parts.empty()
+                                ? -1
+                                : std::min(studioSelectedPart,
+                                    static_cast<int>(studioProject.parts.size()) - 1);
+                            studioExplorerScroll = std::clamp(
+                                studioExplorerScroll, 0,
+                                std::max(0, static_cast<int>(
+                                    studioProject.parts.size()) - 4));
+                            pageStatus = "Scene part deleted";
+                            pageStatusIsError = false;
+                        }
+                    }
+                    else if (buttonIndex == 2)
+                    {
+                        std::string error;
+                        if (SaveStudioProjectLocally(studioProject, error))
+                        {
+                            pageStatus = "Project saved in Documents/KlyroStudio";
+                            pageStatusIsError = false;
+                        }
+                        else
+                        {
+                            pageStatus = error;
+                            pageStatusIsError = true;
+                        }
+                    }
+                    else if (buttonIndex == 3)
+                    {
+                        StudioProject loadedProject;
+                        std::string error;
+                        if (LoadStudioProjectLocally(
+                                studioProject.name, loadedProject, error))
+                        {
+                            loadedProject.publishedGameId =
+                                studioProject.publishedGameId;
+                            studioProject = std::move(loadedProject);
+                            studioSelectedPart =
+                                studioProject.parts.empty() ? -1 : 0;
+                            studioExplorerScroll = 0;
+                            studioScriptScroll = 0;
+                            studioScriptOutput.clear();
+                            pageStatus = "Local project loaded";
+                            pageStatusIsError = false;
+                        }
+                        else
+                        {
+                            pageStatus = error;
+                            pageStatusIsError = true;
+                        }
+                    }
+                    else if (buttonIndex == 4)
+                    {
+                        if (studioProject.publishedGameId <= 0)
+                        {
+                            pageStatus = "Load a published Studio game before loading from the server";
+                            pageStatusIsError = true;
+                        }
+                        else
+                        {
+                            const ApiResult loadResult =
+                                api.FetchGameProject(studioProject.publishedGameId);
+                            StudioProject loadedProject;
+                            std::string error;
+                            if (!loadResult.ok)
+                            {
+                                pageStatus = loadResult.message;
+                                pageStatusIsError = true;
+                            }
+                            else if (!loadResult.data.is_object() ||
+                                     !loadResult.data.contains("project") ||
+                                     !StudioProject::FromJson(
+                                         loadResult.data["project"], loadedProject, error))
+                            {
+                                pageStatus = error.empty()
+                                    ? "The server returned invalid Studio project data"
+                                    : "The server returned an invalid Studio project: " + error;
+                                pageStatusIsError = true;
+                            }
+                            else
+                            {
+                                loadedProject.publishedGameId =
+                                    studioProject.publishedGameId;
+                                studioProject = std::move(loadedProject);
+                                studioSelectedPart =
+                                    studioProject.parts.empty() ? -1 : 0;
+                                studioExplorerScroll = 0;
+                                studioScriptScroll = 0;
+                                studioScriptOutput.clear();
+                                pageStatus = "Server project loaded";
+                                pageStatusIsError = false;
+                            }
+                        }
+                    }
+                    else if (buttonIndex == 5)
+                    {
+                        publishStudioProject();
+                    }
+                    else if (buttonIndex == 6)
+                    {
+                        StudioProject testProject = studioProject;
+                        const KlyroScriptResult result = RunKlyroScript(testProject);
+                        studioScriptOutput = result.output;
+                        pageStatus = result.ok ? "KlyroScript ran successfully" :
+                            "KlyroScript error: " + result.error;
+                        pageStatusIsError = !result.ok;
+                    }
+                    else if (studioProject.publishedGameId > 0)
+                    {
+                        if (publishStudioProject())
+                            launchGame(studioProject.publishedGameId, false);
+                    }
+                    else
+                    {
+                        StudioProject testProject = studioProject;
+                        const KlyroScriptResult result = RunKlyroScript(testProject);
+                        studioScriptOutput = result.output;
+                        if (!result.ok)
+                        {
+                            pageStatus = "KlyroScript error: " + result.error;
+                            pageStatusIsError = true;
+                        }
+                        else
+                        {
+                            activeGameId = 0;
+                            activeGameGenre = "Studio";
+                            enterGame(buildStudioWorld(testProject));
+                            character.SetShirtColor(
+                                AvatarColor(api.CurrentUser().avatarColor));
+                        }
+                    }
+                }
+                else if (mousePosition.x >= cardStartX + 156.0f &&
+                         mousePosition.x <= cardStartX + contentWidth &&
+                         mousePosition.y >= 84.0f && mousePosition.y <= 118.0f)
+                {
+                    pageTextField = 6;
+                }
+                else if (mousePosition.x >= studioScriptX &&
+                         mousePosition.x <= studioScriptX + studioScriptWidth &&
+                         mousePosition.y >= studioScriptY &&
+                         mousePosition.y <= studioScriptY + studioScriptHeight)
+                {
+                    pageTextField = 7;
+                }
+                else if (mousePosition.x >= studioViewportX &&
+                         mousePosition.x <= studioViewportX + studioViewportWidth &&
+                         mousePosition.y >= studioViewportY &&
+                         mousePosition.y <= studioViewportY + studioViewportHeight)
+                {
+                    const float pixelsPerUnit = std::min(
+                        studioViewportWidth / 50.0f,
+                        studioViewportHeight / 30.0f);
+                    studioSelectedPart = -1;
+                    for (int i = static_cast<int>(studioProject.parts.size()) - 1;
+                         i >= 0; --i)
+                    {
+                        const StudioPart& part =
+                            studioProject.parts[static_cast<size_t>(i)];
+                        const float centerX = studioViewportX +
+                            studioViewportWidth * 0.5f +
+                            part.position.x * pixelsPerUnit;
+                        const float centerY = studioViewportY +
+                            studioViewportHeight * 0.5f -
+                            part.position.z * pixelsPerUnit;
+                        if (std::abs(mousePosition.x - centerX) <=
+                                part.size.x * pixelsPerUnit * 0.5f &&
+                            std::abs(mousePosition.y - centerY) <=
+                                part.size.z * pixelsPerUnit * 0.5f)
+                        {
+                            studioSelectedPart = i;
+                            studioDraggingPart = true;
+                            break;
+                        }
+                    }
+                }
+                else if (mousePosition.x >= studioRightX &&
+                         mousePosition.x <= studioRightX + studioRightWidth &&
+                         mousePosition.y >= studioViewportY + 27.0f &&
+                         mousePosition.y <= studioViewportY + 99.0f)
+                {
+                    const int row = static_cast<int>(
+                        (mousePosition.y - (studioViewportY + 27.0f)) / 18.0f);
+                    const int partIndex = studioExplorerScroll + row;
+                    if (row >= 0 &&
+                        static_cast<size_t>(partIndex) < studioProject.parts.size())
+                        studioSelectedPart = partIndex;
+                }
+                else if (studioSelectedPart >= 0 &&
+                         static_cast<size_t>(studioSelectedPart) <
+                             studioProject.parts.size())
+                {
+                    StudioPart& part =
+                        studioProject.parts[static_cast<size_t>(studioSelectedPart)];
+                    const float controlsX = studioRightX + 8.0f;
+                    const float controlWidth =
+                        (studioRightWidth - 16.0f) / 6.0f;
+                    auto adjustVector = [&](float rowY, glm::vec3& value,
+                                            float step, float minimum, float maximum)
+                    {
+                        if (mousePosition.y < rowY ||
+                            mousePosition.y > rowY + 24.0f ||
+                            mousePosition.x < controlsX ||
+                            mousePosition.x > controlsX + controlWidth * 6.0f)
+                            return false;
+                        const int control = std::clamp(
+                            static_cast<int>((mousePosition.x - controlsX) /
+                                controlWidth), 0, 5);
+                        const int axis = control / 2;
+                        const float direction = control % 2 == 0 ? -1.0f : 1.0f;
+                        value[axis] = std::clamp(
+                            value[axis] + direction * step, minimum, maximum);
+                        return true;
+                    };
+                    if (!adjustVector(337.0f, part.position, 1.0f,
+                                     -10000.0f, 10000.0f) &&
+                        !adjustVector(375.0f, part.size, 0.25f,
+                                     0.1f, 1000.0f) &&
+                        !adjustVector(451.0f, part.color, 0.1f, 0.0f, 1.0f))
+                    {
+                        if (mousePosition.y >= 413.0f &&
+                            mousePosition.y <= 437.0f &&
+                            mousePosition.x >= controlsX &&
+                            mousePosition.x <= controlsX + studioRightWidth - 16.0f)
+                        {
+                            part.rotation.y += mousePosition.x <
+                                controlsX + (studioRightWidth - 16.0f) * 0.5f
+                                ? -15.0f : 15.0f;
+                            if (part.rotation.y > 360.0f)
+                                part.rotation.y -= 360.0f;
+                            if (part.rotation.y < -360.0f)
+                                part.rotation.y += 360.0f;
+                        }
+                    }
+                }
+            }
+            else if (activePage == 9)
+            {
+                const float formX = cardStartX + 24.0f;
+                const float formWidth = contentWidth - 48.0f;
+                const float tabY = 146.0f;
+                const float tabWidth = 142.0f;
+                if (mousePosition.y >= tabY && mousePosition.y <= tabY + 36.0f &&
+                    mousePosition.x >= formX && mousePosition.x <= formX + tabWidth)
+                {
+                    showMyGames = false;
+                    customGameEditor = false;
+                    pageTextField = -1;
+                    pendingDeleteGameId = 0;
+                }
+                else if (mousePosition.y >= tabY && mousePosition.y <= tabY + 36.0f &&
+                         mousePosition.x >= formX + tabWidth + 10.0f &&
+                         mousePosition.x <= formX + tabWidth * 2.0f + 10.0f)
+                {
+                    showMyGames = true;
+                    pageTextField = -1;
+                    pendingDeleteGameId = 0;
+                    const ApiResult gamesResult = api.FetchGames();
+                    gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                    if (!gamesResult.ok)
+                    {
+                        pageStatus = gamesResult.message;
+                        pageStatusIsError = true;
+                    }
+                }
+                else if (showMyGames)
+                {
+                    size_t ownedIndex = 0;
+                    for (const KlyroGame& game : api.Games())
+                    {
+                        if (game.ownerId != api.CurrentUser().id)
+                            continue;
+                        if (ownedIndex >= 5)
+                            break;
+                        const float rowY = 204.0f + static_cast<float>(ownedIndex) * 46.0f;
+                        const float editX = formX + formWidth - 312.0f;
+                        const float confirmX = formX + formWidth - 210.0f;
+                        const float cancelX = formX + formWidth - 106.0f;
+                        if (game.genre == "Studio" &&
+                            mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
+                            mousePosition.x >= editX && mousePosition.x <= editX + 96.0f)
+                        {
+                            const ApiResult loadResult = api.FetchGameProject(game.id);
+                            StudioProject loadedProject;
+                            std::string error;
+                            if (!loadResult.ok)
+                            {
+                                pageStatus = loadResult.message;
+                                pageStatusIsError = true;
+                            }
+                            else if (!loadResult.data.is_object() ||
+                                     !loadResult.data.contains("project") ||
+                                     !StudioProject::FromJson(
+                                         loadResult.data["project"], loadedProject, error))
+                            {
+                                pageStatus = error.empty()
+                                    ? "The server returned invalid Studio project data"
+                                    : "The server returned an invalid Studio project: " + error;
+                                pageStatusIsError = true;
+                            }
+                            else
+                            {
+                                loadedProject.publishedGameId = game.id;
+                                studioProject = std::move(loadedProject);
+                                studioSelectedPart =
+                                    studioProject.parts.empty() ? -1 : 0;
+                                studioExplorerScroll = 0;
+                                studioScriptScroll = 0;
+                                studioScriptOutput.clear();
+                                activePage = 10;
+                                pageTextField = -1;
+                                pageStatus = "Studio project loaded";
+                                pageStatusIsError = false;
+                            }
+                            break;
+                        }
+                        if (mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
+                            pendingDeleteGameId == game.id &&
+                            mousePosition.x >= cancelX && mousePosition.x <= cancelX + 96.0f)
+                        {
+                            pendingDeleteGameId = 0;
+                            break;
+                        }
+                        if (mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
+                            pendingDeleteGameId == game.id &&
+                            mousePosition.x >= confirmX && mousePosition.x <= confirmX + 96.0f)
+                        {
+                            const ApiResult deleteResult = api.DeleteGame(game.id);
+                            if (!deleteResult.ok)
+                            {
+                                pageStatus = deleteResult.message;
+                                pageStatusIsError = true;
+                            }
+                            else
+                            {
+                                pendingDeleteGameId = 0;
+                                const ApiResult gamesResult = api.FetchGames();
+                                gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                                pageStatus = gamesResult.ok
+                                    ? "Game deleted"
+                                    : "Game deleted, but the catalog could not be refreshed: " +
+                                          gamesResult.message;
+                                pageStatusIsError = !gamesResult.ok;
+                            }
+                            break;
+                        }
+                        if (mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
+                            mousePosition.x >= cancelX && mousePosition.x <= cancelX + 96.0f)
+                        {
+                            pendingDeleteGameId = game.id;
+                            break;
+                        }
+                        ++ownedIndex;
+                    }
+                }
+                else if (!customGameEditor)
+                {
+                    const float choiceX = formX;
+                    const float choiceWidth = std::min(formWidth, 520.0f);
+                    if (mousePosition.x >= choiceX &&
+                        mousePosition.x <= choiceX + choiceWidth &&
+                        mousePosition.y >= 198.0f && mousePosition.y <= 248.0f)
+                    {
+                        customGameEditor = true;
+                    }
+                    else if (mousePosition.x >= choiceX &&
+                             mousePosition.x <= choiceX + choiceWidth &&
+                             mousePosition.y >= 270.0f && mousePosition.y <= 318.0f)
+                    {
+                        publishGame("Platformer Adventure",
+                                    "Jump across floating platforms and reach the finish.",
+                                    "Platformer");
+                    }
+                    else if (mousePosition.x >= choiceX &&
+                             mousePosition.x <= choiceX + choiceWidth &&
+                             mousePosition.y >= 330.0f && mousePosition.y <= 378.0f)
+                    {
+                        publishGame("Block Builder",
+                                    "Explore a block-built landscape. Press E to break blocks and Q to place them.",
+                                    "Block Sandbox");
+                    }
+                }
+                else if (mousePosition.x >= formX &&
+                         mousePosition.x <= formX + 92.0f &&
+                         mousePosition.y >= 380.0f && mousePosition.y <= 422.0f)
+                {
+                    customGameEditor = false;
+                    pageTextField = -1;
+                }
+                else if (mousePosition.x >= formX &&
+                         mousePosition.x <= formX + formWidth &&
+                         mousePosition.y >= 214.0f && mousePosition.y <= 256.0f)
+                    pageTextField = 4;
+                else if (mousePosition.x >= formX &&
+                         mousePosition.x <= formX + formWidth &&
+                         mousePosition.y >= 274.0f && mousePosition.y <= 350.0f)
+                    pageTextField = 5;
+                else if (mousePosition.x >= formX + 110.0f &&
+                         mousePosition.x <= formX + 260.0f &&
+                         mousePosition.y >= 380.0f && mousePosition.y <= 422.0f)
+                {
+                    if (gameNameInput.empty())
+                    {
+                        pageStatus = "Enter a game name before publishing";
+                        pageStatusIsError = true;
+                    }
+                    else if (publishGame(gameNameInput, gameDescriptionInput, "Custom"))
+                    {
+                        gameNameInput.clear();
+                        gameDescriptionInput.clear();
+                        pageTextField = -1;
+                    }
+                    else
+                    {
+                        pageTextField = -1;
+                    }
+                }
+                else if (mousePosition.x >= formX + 274.0f &&
+                         mousePosition.x <= formX + 424.0f &&
+                         mousePosition.y >= 380.0f && mousePosition.y <= 422.0f)
+                {
+                    studioProject = CreateDefaultStudioProject();
+                    if (!gameNameInput.empty())
+                        studioProject.name = gameNameInput;
+                    studioProject.description = gameDescriptionInput;
+                    studioSelectedPart = 0;
+                    studioExplorerScroll = 0;
+                    studioScriptScroll = 0;
+                    studioScriptOutput.clear();
+                    activePage = 10;
+                    pageTextField = -1;
+                    pageStatus.clear();
+                }
+                else
+                {
+                    pageTextField = -1;
+                    if (showMyGames)
+                    {
+                        pendingDeleteGameId = 0;
+                    }
+                }
+            }
+
+            if (activePage == 1)
+            {
+                float logoutY = screenHeight - 92.0f;
+                if (mousePosition.x >= cardStartX &&
+                    mousePosition.x <= cardStartX + 180.0f &&
+                    mousePosition.y >= logoutY &&
+                    mousePosition.y <= logoutY + 40.0f)
+                {
+                    const ApiResult logoutResult = api.Logout();
+                    api.ClearSession();
+                    std::string deleteError;
+                    const bool tokenRemoved = DeleteAuthSessionToken(deleteError);
+                    if (!tokenRemoved)
+                        std::cerr << deleteError << "\n";
+                    authScreen = true;
+                    homeScreen = true;
+                    loginPassword.clear();
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+                    showDeviceConsent = false;
+                    deviceConsentDecided = false;
+                    reportDeviceIdentifier = false;
+                    pendingGameId = 0;
+#endif
+                    authStatus = !tokenRemoved ? "Could not remove saved sign-in" :
+                        logoutResult.ok ? "Signed out" : "Signed out on this device";
+                    authStatusIsError = !tokenRemoved || !logoutResult.ok;
+                }
+            }
+
+            if (mousePosition.x >= 12.0f && mousePosition.x <= 78.0f &&
+                mousePosition.y >= screenHeight - 58.0f &&
+                mousePosition.y <= screenHeight - 20.0f)
+            {
+                window.Close();
+            }
+
+            if (activePage == 0)
+            {
+            for (int i = 0; i < 8 && i < static_cast<int>(api.Games().size()); ++i)
+            {
+                int column = i % cardColumns;
+                int row = i / cardColumns;
+                float cardX = cardStartX + column * (cardWidth + cardGap);
+                float cardY = cardStartY + row * (cardHeight + cardGap);
+                if (mousePosition.x >= cardX && mousePosition.x <= cardX + cardWidth &&
+                    mousePosition.y >= cardY && mousePosition.y <= cardY + cardHeight)
+                {
+                    const long long launchedGameId = api.Games()[i].id;
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+                    if (!deviceConsentDecided)
+                    {
+                        pendingGameId = launchedGameId;
+                        showDeviceConsent = true;
+                        mousePressed = false;
+                        break;
+                    }
+#endif
+                    launchGame(launchedGameId,
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+                               reportDeviceIdentifier
+#else
+                               false
+#endif
+                    );
+                    mousePressed = false;
+                    break;                 // (the mouse is captured at the top of the next frame)
+                }
+            }
+            }
+        }
+
+        if (activePage == 10 && homeScreen && mouseDown && !mousePressed &&
+            studioDraggingPart && studioSelectedPart >= 0 &&
+            static_cast<size_t>(studioSelectedPart) < studioProject.parts.size())
+        {
+            const float pixelsPerUnit = std::min(
+                studioViewportWidth / 50.0f,
+                studioViewportHeight / 30.0f);
+            StudioPart& part =
+                studioProject.parts[static_cast<size_t>(studioSelectedPart)];
+            part.position.x = std::clamp(
+                part.position.x + mouseDelta.x / pixelsPerUnit,
+                -10000.0f, 10000.0f);
+            part.position.z = std::clamp(
+                part.position.z - mouseDelta.y / pixelsPerUnit,
+                -10000.0f, 10000.0f);
+        }
+        if (!mouseDown)
+            studioDraggingPart = false;
+
+        // --- Pass 1: draw the world from the sun's point of view (depth only) ---
+        glm::mat4 lightSpace = sunShadow.Update(player.position, sunDirection);
+        const float headAlpha = glm::smoothstep(
+            0.2f, 1.25f, player.camera.CurrentZoomDistance());
+
+        shadowShader.Bind();
+        shadowShader.SetMat4("lightSpaceMatrix", lightSpace);
+        sunShadow.BeginPass();
+        for (const WorldBlock& block : gameBlocks)
+        {
+            shadowShader.SetMat4("model", BlockMatrix(block));
+            cube->Draw();
+        }
+        for (const auto& entry : remoteAvatars)
+            entry.second.character.DrawDepth(
+                shadowShader, *cube, entry.second.position, headAlpha);
+        if (!homeScreen)
+        {
+            character.DrawDepth(shadowShader, *cube, player.position, headAlpha);
+        }
+        sunShadow.EndPass(screenWidth, screenHeight);
+
+        // --- Pass 2: the sky first, then the world on top ---
+        glm::mat4 view = player.camera.GetView();
+        glm::mat4 projection = player.camera.GetProjection(window.GetAspect());
+
+        glClearColor(sky.horizonColor.r, sky.horizonColor.g, sky.horizonColor.b, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        sky.Draw(view, projection, sunDirection, static_cast<float>(now));
+
+        shader.Bind();
+        shader.SetMat4("view", view);
+        shader.SetMat4("projection", projection);
+        shader.SetVec3("viewPos", player.camera.position);
+        shader.SetVec3("lightDir", sunDirection);
+        shader.SetVec3("sunColor", sky.sunColor);
+        shader.SetVec3("skyColor", ambientSky);
+        shader.SetVec3("groundColor", groundBounce);
+        shader.SetVec3("fogColor", sky.horizonColor);
+        shader.SetFloat("fogDensity", fogDensity);
+        shader.SetFloat("fill", 0.0f);               // no extra self-lighting for the world
+
+        shader.SetMat4("lightSpaceMatrix", lightSpace);
+        shader.SetInt("shadowMap", 3);
+        sunShadow.BindTexture(3);
+
+        // Ground
+        groundMaterial.Apply(shader);
+        shader.SetMat4("model", glm::mat4(1.0f));
+        ground->Draw();
+
+        for (const WorldBlock& block : gameBlocks)
+        {
+            Material material;
+            material.color = block.color;
+            material.specStrength = 0.03f;
+            material.shininess = 12.0f;
+            material.Apply(shader);
+            shader.SetMat4("model", BlockMatrix(block));
+            cube->Draw();
+        }
+
+        for (const auto& entry : remoteAvatars)
+            entry.second.character.Draw(
+                shader, *cube, entry.second.position, headAlpha);
+        if (!homeScreen)
+        {
+            character.Draw(shader, *cube, player.position, headAlpha);
+        }
+
+        // Bullet marks: small flat squares on the surface that was hit.
+        // They glow orange for a moment, then fade to dark scorch marks.
+        for (const Impact& impact : impacts)
+        {
+            float fresh = glm::clamp(1.0f - impact.age / 0.25f, 0.0f, 1.0f);
+
+            Material material;
+            material.color = glm::mix(glm::vec3(0.05f, 0.05f, 0.06f), glm::vec3(1.0f, 0.55f, 0.15f), fresh);
+            material.specStrength = 0.0f;
+            material.Apply(shader);
+
+            // Thin along the surface's direction, wider across it
+            glm::vec3 markSize(std::abs(impact.normal.x) > 0.5f ? 0.02f : 0.14f,
+                               std::abs(impact.normal.y) > 0.5f ? 0.02f : 0.14f,
+                               std::abs(impact.normal.z) > 0.5f ? 0.02f : 0.14f);
+
+            glm::mat4 markMatrix = glm::translate(glm::mat4(1.0f), impact.position + impact.normal * 0.012f);
+            markMatrix = glm::scale(markMatrix, markSize);
+            shader.SetMat4("model", markMatrix);
+            cube->Draw();
+        }
+
+        // The gun and the hands holding it, drawn last and on top
+        if (!blockSandboxMode && gun.Raised() > 0.01f &&
+            player.camera.CurrentZoomDistance() <= 2.15f)
+        {
+            viewModel.Draw(shader, view, gun, bob, *cube);
+        }
+
+        // --- The crosshair, on top of everything ---
+        hud.Begin(screenWidth, screenHeight);
+        if (!homeScreen)
+        {
+            if (blockSandboxMode)
+                hud.DrawText("E: BREAK BLOCK   Q: PLACE BLOCK",
+                             20.0f, screenHeight - 38.0f, 14.0f,
+                             glm::vec3(0.90f));
+            if (cursorCaptured)
+            {
+                // Crosshair: a small dot in the middle of the screen (turns red on a hit)
+                const float dotScale = static_cast<float>(screenHeight) / 720.0f;
+                const float dotSize = std::max(3.0f, std::round(4.0f * dotScale));
+                const float dotOutline = std::max(1.0f, std::round(dotScale));
+                const float dotX = std::floor(static_cast<float>(screenWidth) * 0.5f - dotSize * 0.5f);
+                const float dotY = std::floor(static_cast<float>(screenHeight) * 0.5f - dotSize * 0.5f);
+                const glm::vec3 dotColor = hitFlash > 0.0f
+                    ? glm::vec3(1.0f, 0.25f, 0.25f)
+                    : glm::vec3(0.35f, 1.0f, 0.45f);
+                hud.Rect(dotX - dotOutline, dotY - dotOutline,
+                         dotSize + 2.0f * dotOutline, dotSize + 2.0f * dotOutline,
+                         glm::vec3(0.0f), 0.85f);
+                hud.Rect(dotX, dotY, dotSize, dotSize, dotColor);
+            }
+
+            // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
+            if (gun.Raised() > 0.5f)
+            {
+                const float uiScale = static_cast<float>(screenHeight) / 720.0f;
+                const float margin = 36.0f * uiScale;
+                const float bigH = 46.0f * uiScale;
+                const float smallH = 24.0f * uiScale;
+                const float top = screenHeight - margin - bigH;
+
+                float reserveLeft = hud.DrawNumber(gun.Reserve(), screenWidth - margin, top + bigH - smallH,
+                                                   smallH, glm::vec3(0.80f), 0.85f);
+                hud.Rect(reserveLeft - 16.0f * uiScale, top + 4.0f * uiScale, 3.0f * uiScale, bigH - 8.0f * uiScale,
+                         glm::vec3(1.0f), 0.55f);
+
+                glm::vec3 ammoColor = gun.Ammo() <= 3 ? glm::vec3(1.0f, 0.30f, 0.25f) : glm::vec3(1.0f, 0.90f, 0.50f);
+                hud.DrawNumber(gun.Ammo(), reserveLeft - 30.0f * uiScale, top, bigH, ammoColor,
+                               gun.IsReloading() ? 0.35f : 1.0f);
+
+                if (gun.IsReloading())
+                {
+                    const float barW = 150.0f * uiScale;
+                    const float barH = 5.0f * uiScale;
+                    const float barX = screenWidth - margin - barW;
+                    const float barY = top - 14.0f * uiScale;
+                    hud.Rect(barX, barY, barW, barH, glm::vec3(0.0f), 0.55f);
+                    hud.Rect(barX, barY, barW * gun.ReloadProgress(), barH, glm::vec3(1.0f, 0.90f, 0.50f));
+                }
+            }
+
+            // ---- Full-screen pause menu ----
+            if (menuOpen)
+            {
+                hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                         static_cast<float>(screenHeight), glm::vec3(0.025f, 0.030f, 0.040f), 0.96f);
+                hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth), menuNavHeight,
+                         glm::vec3(0.045f, 0.050f, 0.060f), 1.0f);
+                hud.Rect(0.0f, menuNavHeight - 1.0f * ui,
+                         static_cast<float>(screenWidth), 1.0f * ui,
+                         glm::vec3(0.20f, 0.22f, 0.25f), 1.0f);
+
+                const char* menuTabs[] = {
+                    "HOME", "PEOPLE", "SETTINGS", "REPORT", "HELP", "RECORD",
+                };
+                const float menuTabWidth =
+                    static_cast<float>(screenWidth) / 6.0f;
+                for (int i = 0; i < 6; ++i)
+                {
+                    const float tabX = menuTabWidth * static_cast<float>(i);
+                    if (i == menuTab)
+                    {
+                        hud.Rect(tabX, menuNavHeight - 3.0f * ui,
+                                 menuTabWidth, 3.0f * ui,
+                                 glm::vec3(0.82f, 0.84f, 0.87f), 1.0f);
+                    }
+                    hud.DrawTextCentered(
+                        menuTabs[i], tabX + menuTabWidth * 0.5f,
+                        (menuNavHeight - 14.0f * ui) * 0.5f,
+                        14.0f * ui,
+                        i == menuTab ? glm::vec3(0.95f) : glm::vec3(0.60f));
+                }
+
+                const glm::vec3 rowColor(0.105f, 0.115f, 0.125f);
+                if (menuTab == 0)
+                {
+                    hud.DrawTextCentered("GAME MENU", screenWidth * 0.5f,
+                                         screenHeight * 0.30f, 22.0f * ui,
+                                         glm::vec3(0.92f));
+                    const bool resumeHover = inside(
+                        menuHomeButtonX, menuResumeY, menuHomeButtonWidth,
+                        menuHomeButtonHeight);
+                    hud.Rect(menuHomeButtonX, menuResumeY, menuHomeButtonWidth,
+                             menuHomeButtonHeight,
+                             resumeHover ? glm::vec3(0.27f, 0.29f, 0.32f) : rowColor,
+                             1.0f);
+                    hud.DrawTextCentered("RESUME", screenWidth * 0.5f,
+                                         menuResumeY + 16.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+                    const bool leaveHover = inside(
+                        menuHomeButtonX, menuLeaveY, menuHomeButtonWidth,
+                        menuHomeButtonHeight);
+                    hud.Rect(menuHomeButtonX, menuLeaveY, menuHomeButtonWidth,
+                             menuHomeButtonHeight,
+                             leaveHover ? glm::vec3(0.36f, 0.16f, 0.16f)
+                                        : glm::vec3(0.25f, 0.11f, 0.11f),
+                             1.0f);
+                    hud.DrawTextCentered("LEAVE GAME", screenWidth * 0.5f,
+                                         menuLeaveY + 16.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+                }
+                else if (menuTab == 1)
+                {
+                    hud.Rect(menuMargin, menuInviteY,
+                             screenWidth - 2.0f * menuMargin, menuInviteHeight,
+                             rowColor, 1.0f);
+                    hud.DrawText("Invite friends to join",
+                                 menuMargin + 18.0f * ui,
+                                 menuInviteY + 14.0f * ui,
+                                 14.0f * ui, glm::vec3(0.90f));
+
+                    const size_t visibleCount = std::min(
+                        menuVisiblePlayers,
+                        menuPlayerList.size() -
+                            std::min(static_cast<size_t>(menuPlayerScroll),
+                                     menuPlayerList.size()));
+                    for (size_t row = 0; row < visibleCount; ++row)
+                    {
+                        const size_t playerIndex =
+                            static_cast<size_t>(menuPlayerScroll) + row;
+                        const float rowY = menuPeopleRowsY +
+                            static_cast<float>(row) * menuPlayerRowHeight;
+                        const auto& playerEntry = menuPlayerList[playerIndex];
+                        hud.Rect(menuMargin, rowY,
+                                 screenWidth - 2.0f * menuMargin,
+                                 menuPlayerRowHeight - 4.0f * ui,
+                                 rowColor, 1.0f);
+                        const std::string name = playerEntry.value(
+                            "displayName", std::string("Player"));
+                        const glm::vec3 avatarColor = AvatarColor(
+                            playerEntry.value("avatarColor", std::string("blue")));
+                        const float avatarSize = 34.0f * ui;
+                        hud.Rect(menuMargin + 12.0f * ui, rowY + 6.0f * ui,
+                                 avatarSize, avatarSize, avatarColor, 1.0f);
+                        hud.DrawText(name.substr(0, 28),
+                                     menuMargin + 56.0f * ui, rowY + 9.0f * ui,
+                                     14.0f * ui, glm::vec3(0.94f));
+                        const bool isSelf = playerEntry.value("isSelf", false);
+                        hud.DrawText(isSelf ? "You" : "In this server",
+                                     menuMargin + 56.0f * ui, rowY + 29.0f * ui,
+                                     11.0f * ui, glm::vec3(0.58f));
+                        const float addFriendX =
+                            screenWidth - menuMargin - 132.0f * ui;
+                        const float buttonHeight =
+                            menuPlayerRowHeight - 8.0f * ui;
+                        const bool addHover = !isSelf &&
+                            inside(addFriendX, rowY, 120.0f * ui, buttonHeight);
+                        hud.Rect(addFriendX, rowY, 120.0f * ui, buttonHeight,
+                                 addHover ? glm::vec3(0.27f, 0.29f, 0.32f)
+                                          : glm::vec3(0.14f, 0.15f, 0.17f),
+                                 1.0f);
+                        hud.DrawTextCentered(
+                            isSelf ? "YOU" : "ADD FRIEND",
+                            addFriendX + 60.0f * ui,
+                            rowY + 14.0f * ui, 11.0f * ui,
+                            isSelf ? glm::vec3(0.60f) : glm::vec3(0.90f));
+                    }
+                    if (menuPlayerList.empty())
+                    {
+                        hud.DrawText("No players are currently listed.",
+                                     menuMargin + 12.0f * ui,
+                                     menuPeopleRowsY + 12.0f * ui,
+                                     14.0f * ui, glm::vec3(0.65f));
+                    }
+                }
+                else if (menuTab == 2)
+                {
+                    hud.DrawText("GAME SETTINGS", menuMargin,
+                                 menuSettingsRowY, 14.0f * ui,
+                                 glm::vec3(0.93f));
+                    hud.DrawText("Shift Lock",
+                                 menuMargin, menuSettingsRowY + 28.0f * ui,
+                                 15.0f * ui, glm::vec3(0.94f));
+                    hud.DrawText("Press Shift to toggle mouse lock instead of holding Alt.",
+                                 menuMargin, menuSettingsRowY + 52.0f * ui,
+                                 12.0f * ui, glm::vec3(0.58f));
+                    const bool toggleHover = inside(
+                        menuSettingsToggleX, menuSettingsToggleY,
+                        120.0f * ui, 32.0f * ui);
+                    hud.Rect(menuSettingsToggleX, menuSettingsToggleY,
+                             120.0f * ui, 32.0f * ui,
+                             toggleHover ? glm::vec3(0.22f, 0.24f, 0.27f)
+                                         : rowColor,
+                             1.0f);
+                    hud.DrawTextCentered(
+                        shiftLockEnabled ? "ON" : "OFF",
+                        menuSettingsToggleX + 60.0f * ui,
+                        menuSettingsToggleY + 10.0f * ui,
+                        12.0f * ui, glm::vec3(0.95f));
+                }
+                else if (menuTab == 3)
+                {
+                    hud.DrawText("REPORT A PLAYER", menuMargin,
+                                 menuNavHeight + 42.0f * ui,
+                                 16.0f * ui, glm::vec3(0.93f));
+                    hud.DrawText("Choose People to view players in this server.",
+                                 menuMargin,
+                                 menuNavHeight + 72.0f * ui,
+                                 13.0f * ui, glm::vec3(0.60f));
+                }
+                else if (menuTab == 4)
+                {
+                    hud.DrawText("CONTROLS", menuMargin,
+                                 menuNavHeight + 42.0f * ui,
+                                 16.0f * ui, glm::vec3(0.93f));
+                    hud.DrawText("WASD  Move     SPACE  Jump     SHIFT  Sprint",
+                                 menuMargin,
+                                 menuNavHeight + 76.0f * ui,
+                                 13.0f * ui, glm::vec3(0.72f));
+                    hud.DrawText("ESC  Open or close this menu     /  Open chat",
+                                 menuMargin,
+                                 menuNavHeight + 102.0f * ui,
+                                 13.0f * ui, glm::vec3(0.72f));
+                }
+                else
+                {
+                    hud.DrawText("RECORDING IS NOT AVAILABLE",
+                                 menuMargin,
+                                 menuNavHeight + 42.0f * ui,
+                                 16.0f * ui, glm::vec3(0.80f));
+                }
+
+                if (!pageStatus.empty() && menuTab == 1)
+                {
+                    hud.DrawText(pageStatus.substr(0, 80),
+                                 menuMargin, screenHeight - 22.0f * ui,
+                                 11.0f * ui,
+                                 pageStatusIsError
+                                     ? glm::vec3(0.92f, 0.42f, 0.38f)
+                                     : glm::vec3(0.55f, 0.82f, 0.60f));
+                }
+            }
+
+            // ---- The two buttons, top left ----
+            if (!menuOpen)
+            {
+            const bool menuHover = !cursorCaptured && inside(menuBtnX, btnY, btnSize, btnSize);
+            const bool chatHover = !cursorCaptured && inside(chatBtnX, btnY, btnSize, btnSize);
+            const glm::vec3 btnIdle(0.07f, 0.08f, 0.10f);
+            const glm::vec3 btnHot(0.30f, 0.32f, 0.38f);
+            const glm::vec3 btnOn(0.24f, 0.42f, 0.82f);
+
+            // Menu button: a white tile with a hole in the middle
+            hud.Rect(menuBtnX, btnY, btnSize, btnSize,
+                     menuOpen ? btnOn : (menuHover ? btnHot : btnIdle), 0.85f);
+            {
+                const float tile = 20.0f * ui;
+                const float hole = 7.0f * ui;
+                const float tx = menuBtnX + (btnSize - tile) * 0.5f;
+                const float ty = btnY + (btnSize - tile) * 0.5f;
+                hud.Rect(tx, ty, tile, tile, glm::vec3(1.0f), 1.0f);
+                hud.Rect(tx + (tile - hole) * 0.5f, ty + (tile - hole) * 0.5f, hole, hole,
+                         menuOpen ? btnOn : (menuHover ? btnHot : btnIdle), 1.0f);
+            }
+
+            // Chat button: a speech bubble with three text lines
+            hud.Rect(chatBtnX, btnY, btnSize, btnSize,
+                     chatOpen ? btnOn : (chatHover ? btnHot : btnIdle), 0.85f);
+            {
+                const float bw = 24.0f * ui;
+                const float bh = 17.0f * ui;
+                const float bx = chatBtnX + (btnSize - bw) * 0.5f;
+                const float by = btnY + (btnSize - bh) * 0.5f - 2.0f * ui;
+                const glm::vec3 inner = chatOpen ? btnOn : (chatHover ? btnHot : btnIdle);
+                hud.Rect(bx, by, bw, bh, glm::vec3(1.0f), 1.0f);
+                hud.Rect(bx + 4.0f * ui, by + bh, 5.0f * ui, 5.0f * ui, glm::vec3(1.0f), 1.0f);   // bubble tail
+                hud.Rect(bx + 4.0f * ui, by + 3.5f * ui, bw - 8.0f * ui, 2.0f * ui, inner, 1.0f);
+                hud.Rect(bx + 4.0f * ui, by + 7.5f * ui, bw - 8.0f * ui, 2.0f * ui, inner, 1.0f);
+                hud.Rect(bx + 4.0f * ui, by + 11.5f * ui, (bw - 8.0f * ui) * 0.6f, 2.0f * ui, inner, 1.0f);
+            }
+            }
+
+            // ---- Chat window: full while typing, or briefly after a message arrives ----
+            if (chatOpen || chatShowTimer > 0.0f)
+            {
+                const float fade = chatOpen ? 1.0f : std::min(1.0f, chatShowTimer);
+                hud.Rect(chatX, chatY, chatW, chatBoxH, glm::vec3(0.0f), 0.45f * fade);
+
+                int total = static_cast<int>(chatLog.size());
+                int shown = std::min(total, chatVisibleLines);
+                // Newest message sits at the bottom of the box
+                float lineY = chatY + chatBoxH - 6.0f * ui - chatLineH * shown;
+                for (int i = total - shown; i < total; ++i)
+                {
+                    hud.DrawText(chatLog[i], chatX + 10.0f * ui, lineY, 13.0f * ui, glm::vec3(0.95f * fade));
+                    lineY += chatLineH;
+                }
+
+                if (chatOpen)
+                {
+                    const float inputY = chatY + chatBoxH + 4.0f * ui;
+                    hud.Rect(chatX, inputY, chatW, chatInputH, glm::vec3(0.12f, 0.14f, 0.18f), 0.9f);
+                    if (chatInput.empty())
+                    {
+                        hud.DrawText("TYPE A MESSAGE AND PRESS ENTER", chatX + 10.0f * ui,
+                                     inputY + (chatInputH - 13.0f * ui) * 0.5f, 13.0f * ui, glm::vec3(0.55f));
+                    }
+                    else
+                    {
+                        std::string shownText = chatInput.size() > chatLineChars
+                                                    ? chatInput.substr(chatInput.size() - chatLineChars)
+                                                    : chatInput;
+                        if (std::fmod(static_cast<float>(now), 1.0f) < 0.5f)
+                            shownText += "_";
+                        hud.DrawText(shownText, chatX + 10.0f * ui,
+                                     inputY + (chatInputH - 13.0f * ui) * 0.5f, 13.0f * ui, glm::vec3(1.0f));
+                    }
+                }
+            }
+
+            // Small hint at the bottom left
+            if (shiftLockEnabled)
+            {
+                hud.DrawText(cursorCaptured ? "SHIFT TO UNLOCK MOUSE" : "SHIFT TO LOCK MOUSE",
+                             12.0f * ui,
+                             screenHeight - 24.0f * ui, 11.0f * ui, glm::vec3(0.75f));
+            }
+            else if (cursorCaptured)
+            {
+                hud.DrawText("ESC MENU   / CHAT   HOLD ALT FOR CURSOR", 12.0f * ui,
+                             screenHeight - 24.0f * ui, 11.0f * ui, glm::vec3(0.75f));
+            }
+        }
+        else if (authScreen)
+        {
+            const float panelWidth = std::min(460.0f, static_cast<float>(screenWidth) * 0.75f);
+            const float panelHeight = signupMode ? 430.0f : 390.0f;
+            const float panelX = (screenWidth - panelWidth) * 0.5f;
+            const float panelY = (screenHeight - panelHeight) * 0.5f;
+            const float fieldX = panelX + 60.0f;
+            const float fieldWidth = panelWidth - 120.0f;
+
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.055f, 0.09f), 1.0f);
+            hud.Rect(panelX, panelY, panelWidth, panelHeight,
+                     glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
+            hud.DrawTextCentered("KLYRO", screenWidth * 0.5f, panelY + 28.0f, 34.0f,
+                                 glm::vec3(0.55f, 0.70f, 1.0f));
+            hud.DrawTextCentered(signupMode ? "CREATE ACCOUNT" : "SIGN IN",
+                                 screenWidth * 0.5f, panelY + 74.0f, 18.0f,
+                                 glm::vec3(0.90f));
+
+            if (signupMode)
+            {
+                hud.Rect(fieldX, panelY + 90.0f, fieldWidth, 40.0f,
+                         activeTextField == 2 ? glm::vec3(0.18f, 0.22f, 0.31f) :
+                                                glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                hud.DrawText(signupDisplayName.empty() ? "DISPLAY NAME" : signupDisplayName,
+                             fieldX + 14.0f, panelY + 101.0f, 16.0f,
+                             signupDisplayName.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+            }
+
+            hud.Rect(fieldX, panelY + 150.0f, fieldWidth, 40.0f,
+                     activeTextField == 0 ? glm::vec3(0.18f, 0.22f, 0.31f) :
+                                            glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+            hud.DrawText(loginUsername.empty() ? "USERNAME" : loginUsername,
+                         fieldX + 14.0f, panelY + 161.0f, 16.0f,
+                         loginUsername.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+
+            hud.Rect(fieldX, panelY + 210.0f, fieldWidth, 40.0f,
+                     activeTextField == 1 ? glm::vec3(0.18f, 0.22f, 0.31f) :
+                                            glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+            std::string passwordText(loginPassword.size(), '*');
+            hud.DrawText(loginPassword.empty() ? "PASSWORD" : passwordText,
+                         fieldX + 14.0f, panelY + 221.0f, 16.0f,
+                         loginPassword.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+
+            hud.Rect(fieldX, panelY + panelHeight - 92.0f, fieldWidth, 40.0f,
+                     glm::vec3(0.24f, 0.42f, 0.82f), 1.0f);
+            hud.DrawTextCentered(signupMode ? "CREATE ACCOUNT" : "SIGN IN",
+                                 panelX + panelWidth * 0.5f,
+                                 panelY + panelHeight - 81.0f, 16.0f,
+                                 glm::vec3(1.0f));
+            if (!authStatus.empty())
+            {
+                const float statusY = panelY + 264.0f;
+                hud.Rect(fieldX, statusY, fieldWidth, 24.0f,
+                         authStatusIsError ? glm::vec3(0.28f, 0.09f, 0.09f) :
+                                             glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                hud.DrawTextCentered(authStatus, panelX + panelWidth * 0.5f,
+                                     statusY + 5.0f, 12.0f,
+                                     authStatusIsError ? glm::vec3(1.0f, 0.55f, 0.50f) :
+                                                         glm::vec3(0.78f));
+            }
+            hud.DrawTextCentered(signupMode ? "Already have an account? SIGN IN" :
+                                              "New to Klyro? CREATE ACCOUNT",
+                                 panelX + panelWidth * 0.5f,
+                                 panelY + panelHeight - 31.0f, 12.0f,
+                                 glm::vec3(0.68f));
+        }
         else
-            sqlite3_bind_null(stmt, 2);
-        bind_text(stmt, 3, channel);
-        bind_text(stmt, 4, message_body);
-        bind_text(stmt, 5, now_iso());
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 500, "Could not send message");
-            return;
-        }
-        long long id = sqlite3_last_insert_rowid(db);
-        sqlite3_finalize(stmt);
-        success(response, {{"id", id}, {"createdAt", now_iso()}}, 201);
-    });
+        {
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.055f, 0.09f), 1.0f);
 
-    server->Get("/api/v1/messages", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const std::string channel = request.has_param("channel") ? request.get_param_value("channel") : "global";
-        std::lock_guard<std::mutex> lock(database_mutex);
-        if (channel != "global" && channel != "direct" && channel.rfind("group:", 0) != 0) {
-            error(response, 400, "Invalid channel"); return;
-        }
-        if (channel.rfind("group:", 0) == 0) {
-            const long long group_id = std::strtoll(channel.substr(6).c_str(), nullptr, 10);
-            sqlite3_stmt* member = prepare("SELECT 1 FROM group_members WHERE group_id=? AND user_id=?");
-            sqlite3_bind_int64(member, 1, group_id);
-            sqlite3_bind_int64(member, 2, auth.id);
-            if (sqlite3_step(member) != SQLITE_ROW) {
-                sqlite3_finalize(member);
-                error(response, 403, "Not a group member"); return;
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth), topbarHeight,
+                     glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
+            hud.Rect(0.0f, 0.0f, sidebarWidth, topbarHeight,
+                     glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
+
+            hud.DrawText("KLYRO", 28.0f, 18.0f, 28.0f,
+                         glm::vec3(0.55f, 0.70f, 1.0f));
+
+            hud.DrawText("DISCOVER", 220.0f, 24.0f, 16.0f,
+                         glm::vec3(0.95f));
+            hud.DrawText("MARKETPLACE", 340.0f, 24.0f, 16.0f,
+                         glm::vec3(0.72f));
+            hud.DrawText("CREATE", 500.0f, 24.0f, 16.0f,
+                         glm::vec3(0.72f));
+            hud.DrawText("STUDIO", 590.0f, 24.0f, 16.0f,
+                         activePage == 10 ? glm::vec3(0.95f) : glm::vec3(0.72f));
+            hud.DrawText("GUEST", screenWidth - 150.0f, 24.0f, 16.0f,
+                         glm::vec3(0.95f));
+            if (activePage == 0)
+                hud.Rect(220.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+            else if ((activePage == 5 && marketplaceSelected) || activePage == 8)
+                hud.Rect(340.0f, 54.0f, 130.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+            else if (activePage == 9)
+                hud.Rect(500.0f, 54.0f, 70.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+            else if (activePage == 10)
+                hud.Rect(590.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+
+            hud.Rect(0.0f, topbarHeight, sidebarWidth,
+                     static_cast<float>(screenHeight) - topbarHeight,
+                     glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
+
+            const char* sidebarLabels[] = {
+                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY",
+                "GROUPS", "STUDIO"
+            };
+            for (int i = 0; i < 8; ++i)
+            {
+                float rowY = topbarHeight + 26.0f + i * 54.0f;
+                bool selected = (i == 0 && activePage == 0) ||
+                                (i > 0 && i < 7 && activePage == i) ||
+                                (i == 7 && activePage == 10);
+                if (selected)
+                    hud.Rect(12.0f, rowY - 8.0f, sidebarWidth - 24.0f, 38.0f,
+                             glm::vec3(0.12f, 0.18f, 0.31f), 1.0f);
+                hud.DrawText(sidebarLabels[i], 28.0f, rowY, 16.0f,
+                             selected ? glm::vec3(0.82f, 0.90f, 1.0f) : glm::vec3(0.78f));
             }
-            sqlite3_finalize(member);
-        }
-        sqlite3_stmt* stmt = prepare(
-            "SELECT m.id, m.sender_id, u.username, m.recipient_id, m.channel, m.body, m.created_at "
-            "FROM messages m JOIN users u ON u.id=m.sender_id "
-            "WHERE m.channel=? AND (m.recipient_id IS NULL OR m.recipient_id=? OR m.sender_id=?) "
-            "ORDER BY m.id DESC LIMIT 100");
-        bind_text(stmt, 1, channel);
-        sqlite3_bind_int64(stmt, 2, auth.id);
-        sqlite3_bind_int64(stmt, 3, auth.id);
-        json messages = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            messages.push_back(row_object(stmt, {"id", "senderId", "senderName", "recipientId", "channel", "body", "createdAt"}));
-        sqlite3_finalize(stmt);
-        std::reverse(messages.begin(), messages.end());
-        success(response, {{"messages", messages}});
-    });
 
-    server->Get("/api/v1/economy", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare("SELECT balance FROM users WHERE id=?");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        sqlite3_step(stmt);
-        long long balance = sqlite3_column_int64(stmt, 0);
-        sqlite3_finalize(stmt);
-        stmt = prepare(
-            "SELECT id, amount, kind, reference, created_at FROM transactions "
-            "WHERE user_id=? ORDER BY id DESC LIMIT 100");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        json transactions = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            transactions.push_back(row_object(stmt, {"id", "amount", "kind", "reference", "createdAt"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"balance", balance}, {"transactions", transactions}});
-    });
+            hud.Rect(12.0f, screenHeight - 58.0f, 66.0f, 38.0f,
+                     glm::vec3(0.18f, 0.09f, 0.11f), 1.0f);
+            hud.DrawText("QUIT", 25.0f, screenHeight - 48.0f, 16.0f,
+                         glm::vec3(1.0f, 0.55f, 0.55f));
 
-    server->Post("/api/v1/reports", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        if (!rate_limit(request_key(request, "report"), 5, std::chrono::hours(1))) {
-            error(response, 429, "Too many reports"); return;
-        }
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("targetType") || !body.contains("targetId") || !body.contains("reason")) {
-            error(response, 400, "targetType, targetId, and reason are required"); return;
-        }
-        const std::string target_type = body["targetType"].get<std::string>();
-        const std::string reason = body["reason"].get<std::string>();
-        const long long target_id = body["targetId"].get<long long>();
-        if ((target_type != "user" && target_type != "game" && target_type != "asset" && target_type != "message") ||
-            target_id <= 0 || !valid_text(reason, 1000, false)) {
-            error(response, 400, "Invalid report"); return;
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* duplicate = prepare(
-            "SELECT 1 FROM reports WHERE reporter_id=? AND target_type=? AND target_id=?");
-        sqlite3_bind_int64(duplicate, 1, auth.id);
-        bind_text(duplicate, 2, target_type);
-        sqlite3_bind_int64(duplicate, 3, target_id);
-        if (sqlite3_step(duplicate) == SQLITE_ROW) {
-            sqlite3_finalize(duplicate);
-            error(response, 409, "Report already submitted"); return;
-        }
-        sqlite3_finalize(duplicate);
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO reports(reporter_id, target_type, target_id, reason, status, created_at) "
-            "VALUES(?, ?, ?, ?, 'open', ?)");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        bind_text(stmt, 2, target_type);
-        sqlite3_bind_int64(stmt, 3, target_id);
-        bind_text(stmt, 4, reason);
-        bind_text(stmt, 5, now_iso());
-        sqlite3_step(stmt);
-        long long id = sqlite3_last_insert_rowid(db);
-        sqlite3_finalize(stmt);
-        success(response, {{"id", id}, {"status", "open"}}, 201);
-    });
+            if (activePage == 0)
+            {
+                hud.DrawText("HOME", cardStartX, 92.0f, 18.0f,
+                             glm::vec3(0.90f));
+                if (!pageStatus.empty())
+                    hud.DrawText(pageStatus, cardStartX, 112.0f, 12.0f,
+                                 pageStatusIsError ? glm::vec3(1.0f, 0.48f, 0.42f) :
+                                                     glm::vec3(0.50f, 0.85f, 0.60f));
+                hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
+                             glm::vec3(1.0f));
 
-    server->Get("/api/v1/admin/reports", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_admin(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT id, reporter_id, target_type, target_id, reason, status, created_at "
-            "FROM reports ORDER BY id DESC");
-        json reports = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            reports.push_back(row_object(stmt, {"id", "reporterId", "targetType", "targetId", "reason", "status", "createdAt"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"reports", reports}});
-    });
+                if (api.Games().empty() && !gameCatalogError.empty())
+                {
+                    std::string message = "Could not load server games: " + gameCatalogError;
+                    if (message.size() > 100)
+                        message = message.substr(0, 97) + "...";
+                    hud.DrawText(message, cardStartX, cardStartY, 16.0f,
+                                 glm::vec3(1.0f, 0.48f, 0.42f));
+                }
+                else if (api.Games().empty())
+                    hud.DrawText("No server-hosted games yet. Select CREATE to publish one.",
+                                 cardStartX, cardStartY, 16.0f, glm::vec3(0.72f));
 
-    server->Post("/api/v1/admin/reports/resolve", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_admin(request, response, auth))
-            return;
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("id")) { error(response, 400, "id is required"); return; }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare("UPDATE reports SET status='resolved' WHERE id=?");
-        sqlite3_bind_int64(stmt, 1, body["id"].get<long long>());
-        sqlite3_step(stmt);
-        bool found = sqlite3_changes(db) > 0;
-        sqlite3_finalize(stmt);
-        if (!found) { error(response, 404, "Report not found"); return; }
-        audit_log(auth.id, "resolve_report", "report", body["id"].get<long long>());
-        success(response, {{"status", "resolved"}});
-    });
+                for (int i = 0; i < 8 && i < static_cast<int>(api.Games().size()); ++i)
+                {
+                    int column = i % cardColumns;
+                    int row = i / cardColumns;
+                    float cardX = cardStartX + column * (cardWidth + cardGap);
+                    float cardY = cardStartY + row * (cardHeight + cardGap);
+                    bool hovered = mousePosition.x >= cardX &&
+                                   mousePosition.x <= cardX + cardWidth &&
+                                   mousePosition.y >= cardY &&
+                                   mousePosition.y <= cardY + cardHeight;
 
-    server->Get("/api/v1/moderation/me", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT id, action, reason, expires_at, created_at FROM moderation_actions "
-            "WHERE target_user_id=? AND revoked_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at>?) ORDER BY id DESC");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        bind_text(stmt, 2, now_iso());
-        json actions = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            actions.push_back(row_object(stmt, {"id", "action", "reason", "expiresAt", "createdAt"}));
-        sqlite3_finalize(stmt);
-        success(response, {{"actions", actions}});
-    });
-
-    server->Post("/api/v1/anticheat/events", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        const std::string event_rate_key = "anticheat_event|" + std::to_string(auth.id);
-        if (!rate_limit(event_rate_key, 20, std::chrono::minutes(1))) {
-            error(response, 429, "Too many anti-cheat events"); return;
-        }
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("eventType") || !body["eventType"].is_string() ||
-            (body.contains("details") && !body["details"].is_string())) {
-            error(response, 400, "Invalid anti-cheat event"); return;
-        }
-        const std::string event_type = body["eventType"].get<std::string>();
-        const std::vector<std::string> event_types = {
-            "debugger_detected", "process_integrity_failed", "client_tampering",
-            "suspicious_movement", "other"
-        };
-        const std::string details = body.value("details", "");
-        if (std::find(event_types.begin(), event_types.end(), event_type) == event_types.end() ||
-            !valid_text(details, 1000)) {
-            error(response, 400, "Invalid anti-cheat event"); return;
-        }
-        long long game_id = 0;
-        if (body.contains("gameId") && !body["gameId"].is_null()) {
-            if (!body["gameId"].is_number_integer() || body["gameId"].get<long long>() <= 0) {
-                error(response, 400, "Invalid gameId"); return;
+                    hud.Rect(cardX, cardY, cardWidth, cardHeight,
+                             glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                    hud.Rect(cardX, cardY, cardWidth, cardHeight * 0.58f,
+                             hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f);
+                    hud.Rect(cardX + 12.0f, cardY + cardHeight - 62.0f, cardWidth - 24.0f, 50.0f,
+                             glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                    hud.DrawText(api.Games()[i].name.c_str(), cardX + 20.0f,
+                                 cardY + cardHeight - 48.0f,
+                                 16.0f, glm::vec3(0.95f));
+                    hud.DrawText("PLAY", cardX + 20.0f, cardY + cardHeight - 25.0f,
+                                 12.0f, hovered ? glm::vec3(0.55f, 0.75f, 1.0f) :
+                                                  glm::vec3(0.65f));
+                }
             }
-            game_id = body["gameId"].get<long long>();
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        if (game_id > 0) {
-            sqlite3_stmt* game = prepare("SELECT 1 FROM games WHERE id=?");
-            sqlite3_bind_int64(game, 1, game_id);
-            const bool found = sqlite3_step(game) == SQLITE_ROW;
-            sqlite3_finalize(game);
-            if (!found) { error(response, 404, "Game not found"); return; }
-        }
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO anticheat_events(user_id, event_type, details, game_id, created_at) "
-            "VALUES(?, ?, ?, ?, ?)");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        bind_text(stmt, 2, event_type);
-        bind_text(stmt, 3, details);
-        if (game_id > 0) sqlite3_bind_int64(stmt, 4, game_id);
-        else sqlite3_bind_null(stmt, 4);
-        bind_text(stmt, 5, now_iso());
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 500, "Could not record anti-cheat event"); return;
-        }
-        const long long event_id = sqlite3_last_insert_rowid(db);
-        sqlite3_finalize(stmt);
-        success(response, {{"id", event_id}, {"status", "open"}}, 201);
-    });
+            else
+            {
+                const char* pageTitle = "PAGE";
+                if (activePage == 1) pageTitle = "PROFILE";
+                else if (activePage == 2) pageTitle = "MESSAGES";
+                else if (activePage == 3) pageTitle = "FRIENDS";
+                else if (activePage == 4) pageTitle = "AVATAR";
+                else if (activePage == 5) pageTitle = "INVENTORY";
+                else if (activePage == 6) pageTitle = "GROUPS";
+                else if (activePage == 8) pageTitle = "MARKETPLACE";
+                else if (activePage == 9) pageTitle = "CREATE";
+                else if (activePage == 10) pageTitle = "STUDIO";
+                if (activePage == 5 && marketplaceSelected)
+                    pageTitle = "MARKETPLACE";
 
-    server->Post("/api/v1/anticheat/device-id",
-                 [device_hmac_secret](const httplib::Request& request,
-                                      httplib::Response& response) {
-        AuthUser auth;
-        if (!require_auth(request, response, auth))
-            return;
-        if (device_hmac_secret.size() < 32 || device_hmac_secret.size() > 4096) {
-            error(response, 503, "Device identifier reporting is not configured");
-            return;
-        }
-        const std::string rate_key = "device_report|" + std::to_string(auth.id);
-        if (!rate_limit(rate_key, 24, std::chrono::hours(24))) {
-            error(response, 429, "Too many device identifier reports");
-            return;
-        }
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.is_object() || !body.contains("hardwareId") ||
-            !body["hardwareId"].is_string()) {
-            error(response, 400, "Invalid device identifier");
-            return;
-        }
-        const std::string hardware_id = body["hardwareId"].get<std::string>();
-        if (!valid_text(hardware_id, 256, false) || hardware_id.size() < 3) {
-            error(response, 400, "Invalid device identifier");
-            return;
-        }
-        const std::string device_hash = hmac_sha256(device_hmac_secret, hardware_id);
-        const std::string now = now_iso();
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO anticheat_device_ids(user_id, device_hash, first_seen_at, last_seen_at) "
-            "VALUES(?, ?, ?, ?) ON CONFLICT(user_id, device_hash) "
-            "DO UPDATE SET last_seen_at=excluded.last_seen_at");
-        sqlite3_bind_int64(stmt, 1, auth.id);
-        bind_text(stmt, 2, device_hash);
-        bind_text(stmt, 3, now);
-        bind_text(stmt, 4, now);
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 500, "Could not record device identifier");
-            return;
-        }
-        sqlite3_finalize(stmt);
-        success(response, {{"status", "recorded"}}, 201);
-    });
+                hud.DrawText(pageTitle, cardStartX, 92.0f, 18.0f, glm::vec3(0.90f));
+                const bool featurePage = activePage >= 2 && activePage <= 6;
+                const float pageCardHeight = activePage == 1
+                    ? 300.0f
+                    : activePage == 10
+                    ? std::max(460.0f, static_cast<float>(screenHeight) - 166.0f)
+                    : activePage == 9 ? 340.0f
+                    : featurePage ? std::max(230.0f, static_cast<float>(screenHeight) - 206.0f)
+                                  : 230.0f;
+                hud.Rect(cardStartX, 132.0f, contentWidth, pageCardHeight,
+                         glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                if (activePage == 1)
+                {
+                    const KlyroUser& user = api.CurrentUser();
+                    hud.DrawText("USERNAME", cardStartX + 30.0f, 170.0f, 14.0f,
+                                 glm::vec3(0.55f, 0.70f, 1.0f));
+                    hud.DrawText(user.username.empty() ? "GUEST" : user.username,
+                                 cardStartX + 30.0f, 195.0f, 22.0f, glm::vec3(1.0f));
+                    hud.DrawText("DISPLAY NAME", cardStartX + 30.0f, 235.0f, 14.0f,
+                                 glm::vec3(0.55f, 0.70f, 1.0f));
+                    hud.DrawText(user.displayName.empty() ? "GUEST" : user.displayName,
+                                 cardStartX + 30.0f, 260.0f, 22.0f, glm::vec3(1.0f));
+                    hud.DrawText("ACTIVE ACCOUNT ACTIONS", cardStartX + 30.0f, 294.0f, 14.0f,
+                                 glm::vec3(0.94f, 0.68f, 0.28f));
+                    if (!pageStatus.empty())
+                    {
+                        hud.DrawText(pageStatus, cardStartX + 30.0f, 318.0f, 12.0f,
+                                     pageStatusIsError ? glm::vec3(1.0f, 0.48f, 0.42f) :
+                                                         glm::vec3(0.50f, 0.85f, 0.60f));
+                    }
+                    else if (pageModerationActions.empty())
+                    {
+                        hud.DrawText("No active warnings or restrictions",
+                                     cardStartX + 30.0f, 318.0f, 13.0f, glm::vec3(0.72f));
+                    }
+                    else
+                    {
+                        float actionY = 318.0f;
+                        size_t displayedActions = 0;
+                        for (const auto& action : pageModerationActions)
+                        {
+                            if (!action.is_object())
+                                continue;
+                            if (displayedActions == 2)
+                                break;
+                            const std::string name = action.value("action", "moderation");
+                            const std::string reason = action.value("reason", "");
+                            const std::string summary = name + ": " +
+                                (reason.size() > 60 ? reason.substr(0, 57) + "..." : reason);
+                            hud.DrawText(summary, cardStartX + 30.0f, actionY, 12.0f,
+                                         glm::vec3(1.0f, 0.72f, 0.52f));
+                            actionY += 20.0f;
+                            ++displayedActions;
+                        }
+                    }
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+                    hud.DrawText("UltimateAntiCheat by AlSch092; AGPL-3.0; no warranty.",
+                                 cardStartX + 30.0f, 374.0f, 12.0f, glm::vec3(0.70f));
+                    hud.DrawText("License: assets/Legal/UltimateAntiCheat-LICENSE.txt",
+                                 cardStartX + 30.0f, 392.0f, 12.0f, glm::vec3(0.70f));
+                    hud.DrawText("Source: source/UltimateAntiCheat; Klyro source: github.com/klyrox101010/klyro",
+                                 cardStartX + 30.0f, 410.0f, 12.0f, glm::vec3(0.70f));
+#endif
+                    hud.Rect(cardStartX + 30.0f, screenHeight - 92.0f, 180.0f, 40.0f,
+                             glm::vec3(0.55f, 0.20f, 0.20f), 1.0f);
+                    hud.DrawTextCentered("LOG OUT", cardStartX + 120.0f,
+                                         screenHeight - 79.0f, 16.0f, glm::vec3(1.0f));
+                }
+                else if (featurePage)
+                {
+                    const glm::vec3 accent(0.42f, 0.61f, 1.0f);
+                    const glm::vec3 buttonColor(0.20f, 0.28f, 0.42f);
+                    auto drawButton = [&](const std::string& label, float x, float y,
+                                          float width, float height, bool selected)
+                    {
+                        hud.Rect(x, y, width, height,
+                                 selected ? accent * 0.55f : buttonColor, 1.0f);
+                        hud.DrawTextCentered(label, x + width * 0.5f, y + height * 0.3f,
+                                             13.0f, glm::vec3(1.0f));
+                    };
+                    auto drawInput = [&](const std::string& value, const std::string& hint,
+                                         float x, float y, float width, float height,
+                                         bool focused)
+                    {
+                        hud.Rect(x, y, width, height,
+                                 focused ? glm::vec3(0.20f, 0.25f, 0.34f) :
+                                           glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                        hud.DrawText(value.empty() ? hint : value, x + 10.0f,
+                                     y + (height - 14.0f) * 0.5f, 14.0f,
+                                     value.empty() ? glm::vec3(0.48f) : glm::vec3(1.0f));
+                    };
+                    if (!pageStatus.empty())
+                        hud.DrawText(pageStatus, cardStartX, 116.0f, 12.0f,
+                                     pageStatusIsError ? glm::vec3(1.0f, 0.48f, 0.42f) :
+                                                         glm::vec3(0.50f, 0.85f, 0.60f));
+                    drawButton("REFRESH", cardStartX + contentWidth - 112.0f, 86.0f,
+                               96.0f, 32.0f, false);
 
-    server->Get("/api/v1/admin/anticheat/devices",
-                [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_admin(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT d.id, d.user_id, u.username, d.device_hash, d.first_seen_at, d.last_seen_at "
-            "FROM anticheat_device_ids d JOIN users u ON u.id=d.user_id "
-            "ORDER BY d.last_seen_at DESC LIMIT 100");
-        json devices = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            devices.push_back(row_object(stmt, {
-                "id", "userId", "username", "deviceHash", "firstSeenAt", "lastSeenAt"
-            }));
-        sqlite3_finalize(stmt);
-        success(response, {{"devices", devices}});
-    });
+                    if (activePage == 2)
+                    {
+                        const float paneX = cardStartX + 16.0f;
+                        const float paneWidth = 210.0f;
+                        const float rightX = cardStartX + 250.0f;
+                        const float inputY = screenHeight - 128.0f;
+                        hud.DrawText("CONVERSATIONS", paneX, 138.0f, 13.0f, accent);
+                        drawButton("GLOBAL CHAT", paneX, 154.0f, paneWidth, 34.0f,
+                                   selectedMessageFriend == 0);
+                        for (size_t i = 0; i < pageFriends.size() && i < 8; ++i)
+                        {
+                            const float rowY = 198.0f + static_cast<float>(i) * 38.0f;
+                            std::string name = pageFriends[i].value("displayName", "");
+                            if (name.empty())
+                                name = pageFriends[i].value("username", "Friend");
+                            if (name.size() > 19) name.resize(19);
+                            drawButton(name, paneX, rowY, paneWidth, 32.0f,
+                                       selectedMessageFriend == pageFriends[i].value("id", 0LL));
+                        }
+                        hud.Rect(cardStartX + 236.0f, 148.0f, 1.0f,
+                                 pageCardHeight - 32.0f, glm::vec3(0.25f));
 
-    server->Get("/api/v1/admin/anticheat/events", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_admin(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT e.id, e.user_id, u.username, e.event_type, e.details, e.game_id, "
-            "e.status, e.reviewed_by, e.reviewed_at, e.created_at "
-            "FROM anticheat_events e JOIN users u ON u.id=e.user_id "
-            "ORDER BY CASE e.status WHEN 'open' THEN 0 ELSE 1 END, e.id DESC LIMIT 100");
-        json events = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            events.push_back(row_object(stmt, {
-                "id", "userId", "username", "eventType", "details", "gameId",
-                "status", "reviewedBy", "reviewedAt", "createdAt"
-            }));
-        sqlite3_finalize(stmt);
-        success(response, {{"events", events}});
-    });
+                        if (selectedMessageFriend == 0)
+                            hud.DrawText("GLOBAL CHAT", rightX, 153.0f, 15.0f, glm::vec3(1.0f));
+                        else
+                        {
+                            std::string friendName = "DIRECT MESSAGE";
+                            for (const auto& friendInfo : pageFriends)
+                            {
+                                if (friendInfo.value("id", 0LL) == selectedMessageFriend)
+                                {
+                                    friendName = friendInfo.value("displayName",
+                                        friendInfo.value("username", friendName));
+                                    break;
+                                }
+                            }
+                            if (friendName.size() > 40) friendName.resize(40);
+                            hud.DrawText(friendName, rightX, 153.0f, 15.0f, glm::vec3(1.0f));
+                        }
 
-    server->Post(R"(/api/v1/admin/anticheat/events/(\d+)/review)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_admin(request, response, auth))
-            return;
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("status") || !body["status"].is_string() ||
-            (body["status"] != "confirmed" && body["status"] != "dismissed")) {
-            error(response, 400, "status must be confirmed or dismissed"); return;
-        }
-        const long long event_id = std::stoll(request.matches[1]);
-        const std::string status = body["status"].get<std::string>();
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "UPDATE anticheat_events SET status=?, reviewed_by=?, reviewed_at=? "
-            "WHERE id=? AND status='open'");
-        bind_text(stmt, 1, status);
-        sqlite3_bind_int64(stmt, 2, auth.id);
-        bind_text(stmt, 3, now_iso());
-        sqlite3_bind_int64(stmt, 4, event_id);
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 500, "Could not review anti-cheat event"); return;
-        }
-        const bool changed = sqlite3_changes(db) > 0;
-        sqlite3_finalize(stmt);
-        if (!changed) { error(response, 404, "Open anti-cheat event not found"); return; }
-        audit_log(auth.id, "anticheat_event_" + status, "anticheat_event", event_id);
-        success(response, {{"status", status}});
-    });
+                        std::vector<size_t> visibleMessages;
+                        for (size_t i = 0; i < pageMessages.size(); ++i)
+                        {
+                            const auto& item = pageMessages[i];
+                            if (selectedMessageFriend == 0 ||
+                                (item.value("channel", "") == "direct" &&
+                                 ((item.value("senderId", 0LL) == api.CurrentUser().id &&
+                                   item.value("recipientId", 0LL) == selectedMessageFriend) ||
+                                  (item.value("senderId", 0LL) == selectedMessageFriend &&
+                                   item.value("recipientId", 0LL) == api.CurrentUser().id))))
+                                visibleMessages.push_back(i);
+                        }
+                        const size_t firstMessage = visibleMessages.size() > 6
+                            ? visibleMessages.size() - 6 : 0;
+                        if (visibleMessages.empty())
+                            hud.DrawText(selectedMessageFriend == 0
+                                             ? "No messages yet. Start the conversation."
+                                             : "No messages with this friend yet.",
+                                         rightX, 190.0f, 14.0f, glm::vec3(0.65f));
+                        for (size_t i = firstMessage; i < visibleMessages.size(); ++i)
+                        {
+                            const auto& item = pageMessages[visibleMessages[i]];
+                            const float rowY = 184.0f +
+                                static_cast<float>(i - firstMessage) * 56.0f;
+                            const bool ownMessage =
+                                item.value("senderId", 0LL) == api.CurrentUser().id;
+                            std::string sender = ownMessage ? "YOU" :
+                                item.value("senderName", "USER");
+                            if (sender.size() > 28) sender.resize(28);
+                            hud.DrawText(sender, rightX, rowY, 12.0f,
+                                         ownMessage ? accent : glm::vec3(0.68f));
+                            std::string body = item.value("body", "");
+                            if (body.size() > 70)
+                                body = body.substr(0, 67) + "...";
+                            hud.DrawText(body, rightX, rowY + 18.0f, 13.0f, glm::vec3(1.0f));
+                        }
+                        const float inputWidth = contentWidth - 364.0f;
+                        drawInput(messageInput, "Write a message...", rightX, inputY,
+                                  inputWidth, 42.0f, pageTextField == 0);
+                        drawButton("SEND", cardStartX + contentWidth - 100.0f,
+                                   inputY, 84.0f, 42.0f, false);
+                    }
+                    else if (activePage == 3)
+                    {
+                        const float leftX = cardStartX + 20.0f;
+                        const float rightX = cardStartX + contentWidth * 0.52f;
+                        drawInput(friendSearch, "Search usernames...", leftX, 154.0f,
+                                  268.0f, 36.0f, pageTextField == 1);
+                        drawButton("SEARCH", leftX + 278.0f, 154.0f, 96.0f, 36.0f, false);
+                        hud.DrawText("SEARCH RESULTS", leftX, 202.0f, 13.0f, accent);
+                        for (size_t i = 0; i < pageUsers.size() && i < 4; ++i)
+                        {
+                            const float rowY = 226.0f + static_cast<float>(i) * 38.0f;
+                            std::string name = pageUsers[i].value("displayName",
+                                pageUsers[i].value("username", "User"));
+                            if (name.size() > 24) name.resize(24);
+                            hud.DrawText(name, leftX, rowY + 7.0f, 14.0f, glm::vec3(1.0f));
+                            const bool isSelf =
+                                pageUsers[i].value("id", 0LL) == api.CurrentUser().id;
+                            drawButton(isSelf ? "YOU" : "ADD", leftX + 300.0f, rowY,
+                                       74.0f, 30.0f, isSelf);
+                        }
+                        hud.Rect(cardStartX + contentWidth * 0.49f, 150.0f, 1.0f,
+                                 pageCardHeight - 36.0f, glm::vec3(0.25f));
+                        hud.DrawText("YOUR FRIENDS", rightX, 158.0f, 13.0f, accent);
+                        for (size_t i = 0; i < pageFriends.size() && i < 4; ++i)
+                        {
+                            const float rowY = 184.0f + static_cast<float>(i) * 36.0f;
+                            std::string name = pageFriends[i].value("displayName",
+                                pageFriends[i].value("username", "Friend"));
+                            if (name.size() > 36) name.resize(36);
+                            hud.DrawText(name, rightX, rowY, 14.0f, glm::vec3(1.0f));
+                        }
+                        if (pageFriends.empty())
+                            hud.DrawText("Your friends will appear here.",
+                                         rightX, 184.0f, 13.0f, glm::vec3(0.62f));
+                        hud.DrawText("INCOMING REQUESTS", rightX, 350.0f, 13.0f, accent);
+                        for (size_t i = 0; i < pageFriendRequests.size() && i < 4; ++i)
+                        {
+                            const float rowY = 378.0f + static_cast<float>(i) * 38.0f;
+                            std::string name = pageFriendRequests[i].value("displayName",
+                                pageFriendRequests[i].value("username", "User"));
+                            if (name.size() > 23) name.resize(23);
+                            hud.DrawText(name, rightX, rowY + 7.0f, 14.0f, glm::vec3(1.0f));
+                            drawButton("ACCEPT",
+                                       cardStartX + contentWidth * 0.91f - 76.0f,
+                                       rowY, 76.0f, 30.0f, false);
+                        }
+                        if (pageFriendRequests.empty())
+                            hud.DrawText("No incoming requests.",
+                                         rightX, 378.0f, 13.0f, glm::vec3(0.62f));
+                    }
+                    else if (activePage == 4)
+                    {
+                        const float avatarX = cardStartX + 64.0f;
+                        const float avatarY = 190.0f;
+                        const std::string colorName = api.CurrentUser().avatarColor;
+                        glm::vec3 shirtColor(0.28f, 0.48f, 0.90f);
+                        if (colorName == "purple") shirtColor = glm::vec3(0.60f, 0.34f, 0.83f);
+                        else if (colorName == "green") shirtColor = glm::vec3(0.26f, 0.68f, 0.42f);
+                        else if (colorName == "red") shirtColor = glm::vec3(0.84f, 0.30f, 0.30f);
+                        hud.DrawText("AVATAR PREVIEW", avatarX, 158.0f, 14.0f, accent);
+                        hud.Rect(avatarX + 78.0f, avatarY, 58.0f, 58.0f,
+                                 glm::vec3(0.88f, 0.70f, 0.55f));
+                        hud.Rect(avatarX + 58.0f, avatarY + 62.0f, 98.0f, 102.0f,
+                                 shirtColor);
+                        const glm::vec3 skinColor(0.94f, 0.68f, 0.43f);
+                        hud.Rect(avatarX + 35.0f, avatarY + 68.0f, 23.0f, 86.0f,
+                                 skinColor);
+                        hud.Rect(avatarX + 156.0f, avatarY + 68.0f, 23.0f, 86.0f,
+                                 skinColor);
+                        hud.Rect(avatarX + 92.0f, avatarY + 20.0f, 6.0f, 7.0f,
+                                 glm::vec3(0.035f));
+                        hud.Rect(avatarX + 116.0f, avatarY + 20.0f, 6.0f, 7.0f,
+                                 glm::vec3(0.035f));
+                        hud.Rect(avatarX + 101.0f, avatarY + 40.0f, 14.0f, 4.0f,
+                                 glm::vec3(0.035f));
+                        hud.Rect(avatarX + 63.0f, avatarY + 164.0f, 38.0f, 66.0f,
+                                 glm::vec3(0.20f, 0.25f, 0.36f));
+                        hud.Rect(avatarX + 113.0f, avatarY + 164.0f, 38.0f, 66.0f,
+                                 glm::vec3(0.20f, 0.25f, 0.36f));
 
-    server->Get("/api/v1/admin/moderation/actions", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_admin(request, response, auth))
-            return;
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "SELECT a.id, a.target_user_id, target.username, a.actor_id, actor.username, "
-            "a.action, a.reason, a.expires_at, a.revoked_at, a.created_at "
-            "FROM moderation_actions a JOIN users target ON target.id=a.target_user_id "
-            "JOIN users actor ON actor.id=a.actor_id ORDER BY a.id DESC LIMIT 100");
-        json actions = json::array();
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-            actions.push_back(row_object(stmt, {
-                "id", "targetUserId", "targetUsername", "actorId", "actorUsername",
-                "action", "reason", "expiresAt", "revokedAt", "createdAt"
-            }));
-        sqlite3_finalize(stmt);
-        success(response, {{"actions", actions}});
-    });
+                        const float paletteX = cardStartX + contentWidth * 0.56f;
+                        hud.DrawText("CHOOSE YOUR COLOR", paletteX, 198.0f, 16.0f,
+                                     glm::vec3(1.0f));
+                        const char* colorLabels[] = {"BLUE", "PURPLE", "GREEN", "RED"};
+                        const glm::vec3 colors[] = {
+                            glm::vec3(0.28f, 0.48f, 0.90f),
+                            glm::vec3(0.60f, 0.34f, 0.83f),
+                            glm::vec3(0.26f, 0.68f, 0.42f),
+                            glm::vec3(0.84f, 0.30f, 0.30f),
+                        };
+                        for (int i = 0; i < 4; ++i)
+                        {
+                            const float x = paletteX + i * 58.0f;
+                            const bool selected = colorName == std::string(
+                                i == 0 ? "blue" : i == 1 ? "purple" : i == 2 ? "green" : "red");
+                            if (selected)
+                                hud.Rect(x - 3.0f, 235.0f, 48.0f, 48.0f, glm::vec3(1.0f));
+                            hud.Rect(x, 238.0f, 42.0f, 42.0f, colors[i]);
+                            hud.DrawText(colorLabels[i], x - 2.0f, 292.0f, 11.0f,
+                                         selected ? glm::vec3(1.0f) : glm::vec3(0.65f));
+                        }
+                        hud.DrawText("Your choice is saved to your account.",
+                                     paletteX, 342.0f, 14.0f, glm::vec3(0.68f));
+                    }
+                    else if (activePage == 5)
+                    {
+                        drawButton("MY ITEMS", cardStartX + 20.0f, 150.0f, 122.0f, 36.0f,
+                                   !marketplaceSelected);
+                        drawButton("MARKETPLACE", cardStartX + 154.0f, 150.0f, 132.0f,
+                                   36.0f, marketplaceSelected);
+                        if (marketplaceSelected)
+                        {
+                            hud.DrawText("ITEM", cardStartX + 24.0f, 195.0f, 12.0f, accent);
+                            hud.DrawText("PRICE", cardStartX + contentWidth - 220.0f,
+                                         195.0f, 12.0f, accent);
+                            for (size_t i = 0; i < pageAssets.size() && i < 7; ++i)
+                            {
+                                const auto& asset = pageAssets[i];
+                                const float rowY = 206.0f + static_cast<float>(i) * 52.0f;
+                                std::string name = asset.value("name", "Item");
+                                if (name.size() > 38) name.resize(38);
+                                hud.DrawText(name, cardStartX + 24.0f, rowY + 8.0f,
+                                             14.0f, glm::vec3(1.0f));
+                                hud.DrawText(std::to_string(asset.value("price", 0LL)),
+                                             cardStartX + contentWidth - 220.0f, rowY + 8.0f,
+                                             14.0f, glm::vec3(0.82f));
+                                bool owned = false;
+                                for (const auto& item : pageInventory)
+                                    owned = owned || item.value("id", 0LL) == asset.value("id", 0LL);
+                                drawButton(owned ? "OWNED" : "BUY",
+                                           cardStartX + contentWidth - 104.0f,
+                                           rowY, 84.0f, 36.0f, owned);
+                            }
+                            if (pageAssets.empty())
+                                hud.DrawText("No items are available right now.",
+                                             cardStartX + 24.0f, 220.0f, 14.0f,
+                                             glm::vec3(0.65f));
+                        }
+                        else
+                        {
+                            for (size_t i = 0; i < pageInventory.size() && i < 8; ++i)
+                            {
+                                const auto& item = pageInventory[i];
+                                const float rowY = 198.0f + static_cast<float>(i) * 48.0f;
+                                std::string name = item.value("name", "Item");
+                                if (name.size() > 56) name.resize(56);
+                                hud.DrawText(name, cardStartX + 24.0f, rowY + 9.0f,
+                                             15.0f, glm::vec3(1.0f));
+                                hud.DrawText(item.value("assetType", "ITEM"),
+                                             cardStartX + contentWidth - 180.0f,
+                                             rowY + 10.0f, 12.0f, glm::vec3(0.65f));
+                            }
+                            if (pageInventory.empty())
+                                hud.DrawText("Your inventory is empty. Visit the marketplace to find items.",
+                                             cardStartX + 24.0f, 214.0f, 14.0f,
+                                             glm::vec3(0.65f));
+                        }
+                    }
+                    else if (activePage == 6)
+                    {
+                        const float formX = cardStartX + contentWidth * 0.57f;
+                        hud.DrawText("DISCOVER GROUPS", cardStartX + 20.0f, 158.0f,
+                                     14.0f, accent);
+                        for (size_t i = 0; i < pageGroups.size() && i < 7; ++i)
+                        {
+                            const auto& group = pageGroups[i];
+                            const float rowY = 194.0f + static_cast<float>(i) * 52.0f;
+                            std::string name = group.value("name", "Group");
+                            if (name.size() > 28) name.resize(28);
+                            hud.DrawText(name, cardStartX + 20.0f, rowY + 3.0f,
+                                         14.0f, glm::vec3(1.0f));
+                            hud.DrawText(std::to_string(group.value("memberCount", 0LL)) +
+                                         " MEMBERS",
+                                         cardStartX + 20.0f, rowY + 22.0f,
+                                         11.0f, glm::vec3(0.65f));
+                            drawButton("JOIN",
+                                       cardStartX + contentWidth * 0.42f,
+                                       rowY, 82.0f, 36.0f, false);
+                        }
+                        if (pageGroups.empty())
+                            hud.DrawText("No groups yet. Create one to get started.",
+                                         cardStartX + 20.0f, 198.0f, 13.0f,
+                                         glm::vec3(0.62f));
+                        hud.Rect(cardStartX + contentWidth * 0.52f, 150.0f, 1.0f,
+                                 pageCardHeight - 36.0f, glm::vec3(0.25f));
+                        hud.DrawText("CREATE A GROUP", formX, 158.0f, 14.0f, accent);
+                        drawInput(groupNameInput, "Group name", formX, 178.0f,
+                                  contentWidth * 0.38f, 38.0f, pageTextField == 2);
+                        drawInput(groupDescriptionInput, "Description", formX, 233.0f,
+                                  contentWidth * 0.38f, 38.0f, pageTextField == 3);
+                        drawButton("CREATE", formX, 290.0f, 120.0f, 40.0f, false);
+                    }
+                }
+                else if (activePage == 9)
+                {
+                    const float formX = cardStartX + 24.0f;
+                    const float formWidth = contentWidth - 48.0f;
+                    const glm::vec3 accent(0.42f, 0.61f, 1.0f);
+                    auto drawTab = [&](const std::string& label, float x, bool selected)
+                    {
+                        hud.Rect(x, 146.0f, 142.0f, 36.0f,
+                                 selected ? accent * 0.55f : glm::vec3(0.20f, 0.28f, 0.42f),
+                                 1.0f);
+                        hud.DrawTextCentered(label, x + 71.0f, 157.0f, 13.0f,
+                                             glm::vec3(1.0f));
+                    };
+                    drawTab("CREATE", formX, !showMyGames);
+                    drawTab("MY GAMES", formX + 152.0f, showMyGames);
 
-    server->Post("/api/v1/admin/moderation/actions", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_admin(request, response, auth))
-            return;
-        json body;
-        try { body = json::parse(request.body); }
-        catch (...) { error(response, 400, "Invalid JSON"); return; }
-        if (!body.contains("targetUserId") || !body["targetUserId"].is_number_integer() ||
-            !body.contains("action") || !body["action"].is_string() ||
-            !body.contains("reason") || !body["reason"].is_string()) {
-            error(response, 400, "Invalid moderation action"); return;
-        }
-        const long long target_id = body["targetUserId"].get<long long>();
-        const std::string action = body["action"].get<std::string>();
-        const std::string reason = body["reason"].get<std::string>();
-        const std::vector<std::string> allowed_actions = {
-            "warning", "chat_restriction", "game_restriction", "ban"
-        };
-        if (target_id <= 0 ||
-            std::find(allowed_actions.begin(), allowed_actions.end(), action) == allowed_actions.end() ||
-            !valid_text(reason, 500, false) || target_id == auth.id) {
-            error(response, 400, "Invalid moderation action"); return;
-        }
-        std::optional<long long> duration_hours;
-        if (body.contains("durationHours") && !body["durationHours"].is_null()) {
-            if (!body["durationHours"].is_number_integer()) {
-                error(response, 400, "durationHours must be an integer"); return;
+                    auto drawButton = [&](const std::string& label, float x, float y,
+                                          float width, float height, bool destructive = false)
+                    {
+                        const bool hovered = mousePosition.x >= x &&
+                            mousePosition.x <= x + width &&
+                            mousePosition.y >= y && mousePosition.y <= y + height;
+                        const glm::vec3 normal = destructive
+                            ? glm::vec3(0.48f, 0.17f, 0.18f)
+                            : glm::vec3(0.20f, 0.28f, 0.42f);
+                        hud.Rect(x, y, width, height,
+                                 hovered ? normal * 1.2f : normal, 1.0f);
+                        hud.DrawTextCentered(label, x + width * 0.5f,
+                                             y + (height - 13.0f) * 0.35f,
+                                             13.0f, glm::vec3(1.0f));
+                    };
+                    auto drawGameInput = [&](const std::string& value,
+                                             const std::string& hint,
+                                             float y, float height, bool focused)
+                    {
+                        hud.Rect(formX, y, formWidth, height,
+                                 focused ? glm::vec3(0.20f, 0.25f, 0.34f) :
+                                           glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                        std::string display = value.empty() ? hint : value;
+                        if (display.size() > 84)
+                            display = display.substr(0, 81) + "...";
+                        hud.DrawText(display, formX + 10.0f, y + 13.0f, 14.0f,
+                                     value.empty() ? glm::vec3(0.48f) : glm::vec3(1.0f));
+                    };
+
+                    if (showMyGames)
+                    {
+                        hud.DrawText("YOUR PUBLISHED GAMES", formX, 192.0f, 15.0f, accent);
+                        size_t ownedIndex = 0;
+                        for (const KlyroGame& game : api.Games())
+                        {
+                            if (game.ownerId != api.CurrentUser().id)
+                                continue;
+                            if (ownedIndex >= 5)
+                                break;
+                            const float rowY = 204.0f + static_cast<float>(ownedIndex) * 46.0f;
+                            std::string label = game.name + "  -  " + game.genre;
+                            if (label.size() > 42)
+                                label = label.substr(0, 39) + "...";
+                            hud.DrawText(label, formX, rowY + 10.0f, 14.0f,
+                                         glm::vec3(1.0f));
+                            if (pendingDeleteGameId == game.id)
+                            {
+                                drawButton("CONFIRM", formX + formWidth - 210.0f,
+                                           rowY, 96.0f, 36.0f, true);
+                                drawButton("CANCEL", formX + formWidth - 106.0f,
+                                           rowY, 96.0f, 36.0f);
+                            }
+                            else
+                            {
+                                if (game.genre == "Studio")
+                                {
+                                    drawButton("EDIT",
+                                               formX + formWidth - 312.0f,
+                                               rowY, 96.0f, 36.0f);
+                                }
+                                drawButton("DELETE", formX + formWidth - 106.0f,
+                                           rowY, 96.0f, 36.0f, true);
+                            }
+                            ++ownedIndex;
+                        }
+                        if (ownedIndex == 0 && gameCatalogError.empty())
+                            hud.DrawText("You have not published any games yet.",
+                                         formX, 220.0f, 14.0f, glm::vec3(0.68f));
+                    }
+                    else if (customGameEditor)
+                    {
+                        hud.DrawText("MAKE YOUR OWN GAME", formX, 192.0f, 15.0f, accent);
+                        drawGameInput(gameNameInput, "Game name (required)", 214.0f,
+                                      42.0f, pageTextField == 4);
+                        drawGameInput(gameDescriptionInput, "Description (optional)", 274.0f,
+                                      76.0f, pageTextField == 5);
+                        drawButton("BACK", formX, 380.0f, 92.0f, 42.0f);
+                        drawButton("PUBLISH", formX + 110.0f, 380.0f, 150.0f, 42.0f);
+                        drawButton("OPEN STUDIO", formX + 274.0f, 380.0f,
+                                   150.0f, 42.0f);
+                    }
+                    else
+                    {
+                        hud.DrawText("Choose how to start your game:",
+                                     formX, 192.0f, 15.0f, accent);
+                        drawButton("MAKE YOUR OWN GAME", formX, 210.0f,
+                                   std::min(formWidth, 520.0f), 48.0f);
+                        drawButton("PLATFORMER  -  JUMP BETWEEN PLATFORMS",
+                                   formX, 270.0f, std::min(formWidth, 520.0f), 48.0f);
+                        drawButton("BLOCK SANDBOX  -  BUILD AND EXPLORE",
+                                   formX, 330.0f, std::min(formWidth, 520.0f), 48.0f);
+                    }
+                    if (!pageStatus.empty())
+                    {
+                        hud.DrawText(pageStatus, formX, 444.0f, 12.0f,
+                                     pageStatusIsError
+                                         ? glm::vec3(1.0f, 0.48f, 0.42f)
+                                         : glm::vec3(0.50f, 0.85f, 0.60f));
+                    }
+                }
+                else if (activePage == 10)
+                {
+                    const glm::vec3 accent(0.44f, 0.65f, 1.0f);
+                    auto drawButton = [&](const std::string& label, float x, float y,
+                                          float width, float height, bool selected)
+                    {
+                        const bool hovered = mousePosition.x >= x &&
+                            mousePosition.x <= x + width &&
+                            mousePosition.y >= y && mousePosition.y <= y + height;
+                        const glm::vec3 base = selected
+                            ? glm::vec3(0.27f, 0.42f, 0.62f)
+                            : glm::vec3(0.17f, 0.23f, 0.33f);
+                        hud.Rect(x, y, width, height,
+                                 hovered ? base * 1.25f : base, 1.0f);
+                        hud.DrawTextCentered(label, x + width * 0.5f,
+                                             y + (height - 12.0f) * 0.35f,
+                                             12.0f, glm::vec3(0.96f));
+                    };
+                    auto shortValue = [](float value)
+                    {
+                        std::string text = std::to_string(value);
+                        if (text.size() > 6)
+                            text.resize(6);
+                        return text;
+                    };
+
+                    const float nameX = cardStartX + 156.0f;
+                    const float nameWidth = contentWidth - 156.0f;
+                    hud.Rect(nameX, 84.0f, nameWidth, 30.0f,
+                             pageTextField == 6
+                                 ? glm::vec3(0.20f, 0.25f, 0.34f)
+                                 : glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                    hud.DrawText(
+                        studioProject.name.empty() ? "PROJECT NAME" : studioProject.name,
+                        nameX + 10.0f, 92.0f, 14.0f,
+                        studioProject.name.empty() ? glm::vec3(0.52f) :
+                                                     glm::vec3(0.96f));
+                    hud.DrawText(
+                        studioProject.publishedGameId > 0
+                            ? "PUBLISHED GAME " +
+                                std::to_string(studioProject.publishedGameId)
+                            : "LOCAL PROJECT",
+                        nameX + nameWidth - 180.0f, 92.0f, 11.0f,
+                        studioProject.publishedGameId > 0
+                            ? glm::vec3(0.45f, 0.86f, 0.58f)
+                            : glm::vec3(0.58f));
+                    if (!pageStatus.empty())
+                    {
+                        std::string status = pageStatus;
+                        if (status.size() > 100)
+                            status = status.substr(0, 97) + "...";
+                        hud.DrawText(status, cardStartX, 116.0f, 11.0f,
+                                     pageStatusIsError
+                                         ? glm::vec3(1.0f, 0.48f, 0.42f)
+                                         : glm::vec3(0.50f, 0.85f, 0.60f));
+                    }
+
+                    const char* toolbarLabels[] = {
+                        "ADD PART", "DELETE", "SAVE", "LOAD LOCAL",
+                        "LOAD CLOUD", "PUBLISH", "RUN", "PLAY TEST",
+                    };
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        const float x = studioToolbarX +
+                            static_cast<float>(i) *
+                                (studioToolbarButtonWidth + studioToolbarGap);
+                        drawButton(toolbarLabels[i], x, studioToolbarY,
+                                   studioToolbarButtonWidth, 34.0f, false);
+                    }
+
+                    hud.Rect(studioViewportX, studioViewportY,
+                             studioViewportWidth, studioViewportHeight,
+                             glm::vec3(0.055f, 0.075f, 0.105f), 1.0f);
+                    hud.DrawText("SCENE VIEW  -  TOP-DOWN X/Z",
+                                 studioViewportX + 10.0f, studioViewportY + 8.0f,
+                                 12.0f, accent);
+                    const float pixelsPerUnit = std::min(
+                        studioViewportWidth / 50.0f,
+                        studioViewportHeight / 30.0f);
+                    const float originX =
+                        studioViewportX + studioViewportWidth * 0.5f;
+                    const float originY =
+                        studioViewportY + studioViewportHeight * 0.5f;
+                    for (int unit = -25; unit <= 25; unit += 5)
+                    {
+                        const float x = originX + unit * pixelsPerUnit;
+                        const float y = originY - unit * pixelsPerUnit;
+                        if (x >= studioViewportX &&
+                            x <= studioViewportX + studioViewportWidth)
+                            hud.Rect(x, studioViewportY + 24.0f, 1.0f,
+                                     studioViewportHeight - 24.0f,
+                                     glm::vec3(0.22f, 0.28f, 0.35f), 0.45f);
+                        if (y >= studioViewportY + 24.0f &&
+                            y <= studioViewportY + studioViewportHeight)
+                            hud.Rect(studioViewportX, y,
+                                     studioViewportWidth, 1.0f,
+                                     glm::vec3(0.22f, 0.28f, 0.35f), 0.45f);
+                    }
+                    hud.Rect(originX, studioViewportY + 24.0f, 2.0f,
+                             studioViewportHeight - 24.0f,
+                             glm::vec3(0.30f, 0.55f, 0.75f), 0.85f);
+                    hud.Rect(studioViewportX, originY, studioViewportWidth, 2.0f,
+                             glm::vec3(0.30f, 0.55f, 0.75f), 0.85f);
+
+                    for (size_t i = 0; i < studioProject.parts.size(); ++i)
+                    {
+                        const StudioPart& part = studioProject.parts[i];
+                        const float centerX =
+                            originX + part.position.x * pixelsPerUnit;
+                        const float centerY =
+                            originY - part.position.z * pixelsPerUnit;
+                        const float partWidth =
+                            std::max(5.0f, part.size.x * pixelsPerUnit);
+                        const float partHeight =
+                            std::max(5.0f, part.size.z * pixelsPerUnit);
+                        const float left = std::max(
+                            studioViewportX, centerX - partWidth * 0.5f);
+                        const float top = std::max(
+                            studioViewportY + 24.0f, centerY - partHeight * 0.5f);
+                        const float right = std::min(
+                            studioViewportX + studioViewportWidth,
+                            centerX + partWidth * 0.5f);
+                        const float bottom = std::min(
+                            studioViewportY + studioViewportHeight,
+                            centerY + partHeight * 0.5f);
+                        if (right <= left || bottom <= top)
+                            continue;
+                        hud.Rect(left, top, right - left, bottom - top, part.color);
+                        if (static_cast<int>(i) == studioSelectedPart)
+                        {
+                            hud.Rect(left, top, right - left, 2.0f,
+                                     glm::vec3(1.0f));
+                            hud.Rect(left, bottom - 2.0f, right - left, 2.0f,
+                                     glm::vec3(1.0f));
+                            hud.Rect(left, top, 2.0f, bottom - top,
+                                     glm::vec3(1.0f));
+                            hud.Rect(right - 2.0f, top, 2.0f, bottom - top,
+                                     glm::vec3(1.0f));
+                        }
+                        std::string label = part.name;
+                        if (label.size() > 16)
+                            label = label.substr(0, 13) + "...";
+                        hud.DrawText(label, left + 3.0f, top + 3.0f,
+                                     10.0f, glm::vec3(0.08f));
+                    }
+
+                    hud.Rect(studioRightX, studioViewportY,
+                             studioRightWidth, 100.0f,
+                             glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                    hud.DrawText("EXPLORER", studioRightX + 8.0f,
+                                 studioViewportY + 8.0f, 12.0f, accent);
+                    if (studioProject.parts.empty())
+                    {
+                        hud.DrawText("No parts - use ADD PART",
+                                     studioRightX + 8.0f, studioViewportY + 34.0f,
+                                     11.0f, glm::vec3(0.62f));
+                    }
+                    for (size_t visibleRow = 0;
+                         visibleRow < 4 &&
+                             static_cast<size_t>(studioExplorerScroll) + visibleRow <
+                                 studioProject.parts.size();
+                         ++visibleRow)
+                    {
+                        const size_t i =
+                            static_cast<size_t>(studioExplorerScroll) + visibleRow;
+                        const float rowY = studioViewportY + 27.0f +
+                            static_cast<float>(visibleRow) * 18.0f;
+                        const bool selected =
+                            static_cast<int>(i) == studioSelectedPart;
+                        if (selected)
+                            hud.Rect(studioRightX + 4.0f, rowY - 2.0f,
+                                     studioRightWidth - 8.0f, 16.0f,
+                                     glm::vec3(0.18f, 0.26f, 0.38f), 1.0f);
+                        std::string name = studioProject.parts[i].name;
+                        if (name.size() > 30)
+                            name = name.substr(0, 27) + "...";
+                        hud.DrawText(name, studioRightX + 10.0f, rowY,
+                                     11.0f, selected ? glm::vec3(1.0f) :
+                                                       glm::vec3(0.75f));
+                    }
+
+                    hud.Rect(studioRightX, 300.0f, studioRightWidth, 190.0f,
+                             glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                    hud.DrawText("PROPERTIES", studioRightX + 8.0f,
+                                 306.0f, 12.0f, accent);
+                    if (studioSelectedPart >= 0 &&
+                        static_cast<size_t>(studioSelectedPart) <
+                            studioProject.parts.size())
+                    {
+                        const StudioPart& part = studioProject.parts[
+                            static_cast<size_t>(studioSelectedPart)];
+                        std::string name = part.name;
+                        if (name.size() > 34)
+                            name = name.substr(0, 31) + "...";
+                        hud.DrawText(name, studioRightX + 100.0f, 306.0f,
+                                     11.0f, glm::vec3(0.92f));
+                        auto drawSixControls = [&](float rowY,
+                                                   const char* labels[6])
+                        {
+                            const float controlsX = studioRightX + 8.0f;
+                            const float controlWidth =
+                                (studioRightWidth - 16.0f) / 6.0f;
+                            for (int i = 0; i < 6; ++i)
+                            {
+                                drawButton(labels[i],
+                                    controlsX + controlWidth * i, rowY,
+                                    controlWidth - 2.0f, 24.0f, false);
+                            }
+                        };
+                        const char* vectorLabels[] = {
+                            "X-", "X+", "Y-", "Y+", "Z-", "Z+",
+                        };
+                        hud.DrawText(
+                            "POS " + shortValue(part.position.x) + " " +
+                                shortValue(part.position.y) + " " +
+                                shortValue(part.position.z),
+                            studioRightX + 8.0f, 323.0f, 10.0f,
+                            glm::vec3(0.72f));
+                        drawSixControls(337.0f, vectorLabels);
+                        hud.DrawText(
+                            "SIZE " + shortValue(part.size.x) + " " +
+                                shortValue(part.size.y) + " " +
+                                shortValue(part.size.z),
+                            studioRightX + 8.0f, 361.0f, 10.0f,
+                            glm::vec3(0.72f));
+                        drawSixControls(375.0f, vectorLabels);
+                        hud.DrawText("ROT Y " + shortValue(part.rotation.y),
+                                     studioRightX + 8.0f, 399.0f, 10.0f,
+                                     glm::vec3(0.72f));
+                        const float rotateButtonWidth =
+                            (studioRightWidth - 24.0f) * 0.5f;
+                        drawButton("ROTATE -15", studioRightX + 8.0f,
+                                   413.0f, rotateButtonWidth, 24.0f, false);
+                        drawButton("ROTATE +15",
+                                   studioRightX + 16.0f + rotateButtonWidth,
+                                   413.0f, rotateButtonWidth, 24.0f, false);
+                        hud.DrawText(
+                            "COLOR " + shortValue(part.color.r) + " " +
+                                shortValue(part.color.g) + " " +
+                                shortValue(part.color.b),
+                            studioRightX + 8.0f, 437.0f, 10.0f,
+                            glm::vec3(0.72f));
+                        const char* colorLabels[] = {
+                            "R-", "R+", "G-", "G+", "B-", "B+",
+                        };
+                        drawSixControls(451.0f, colorLabels);
+                    }
+                    else
+                    {
+                        hud.DrawText("Select a scene part",
+                                     studioRightX + 8.0f, 334.0f,
+                                     12.0f, glm::vec3(0.68f));
+                    }
+
+                    hud.Rect(studioScriptX, studioScriptY,
+                             studioScriptWidth, studioScriptHeight,
+                             pageTextField == 7
+                                 ? glm::vec3(0.075f, 0.09f, 0.12f)
+                                 : glm::vec3(0.06f, 0.075f, 0.10f), 1.0f);
+                    hud.DrawText("KLYROSCRIPT  -  print(\"Hello\"), move(\"Part\", 1, 0, 0)",
+                                 studioScriptX + 10.0f, studioScriptY + 7.0f,
+                                 11.0f, accent);
+                    float scriptY = studioScriptY + 25.0f;
+                    std::string scriptLine;
+                    size_t displayedLines = 0;
+                    const size_t firstScriptLine =
+                        static_cast<size_t>(studioScriptScroll);
+                    for (size_t i = 0; i <= studioProject.script.size(); ++i)
+                    {
+                        if (i < studioProject.script.size() &&
+                            studioProject.script[i] != '\n')
+                        {
+                            scriptLine.push_back(studioProject.script[i]);
+                            continue;
+                        }
+                        if (displayedLines >= firstScriptLine &&
+                            displayedLines < firstScriptLine + 4)
+                        {
+                            if (scriptLine.size() > 128)
+                                scriptLine = scriptLine.substr(0, 125) + "...";
+                            hud.DrawText(
+                                scriptLine.empty() ? " " : scriptLine,
+                                studioScriptX + 10.0f, scriptY, 11.0f,
+                                glm::vec3(0.86f));
+                            scriptY += 16.0f;
+                        }
+                        ++displayedLines;
+                        scriptLine.clear();
+                    }
+                    if (!studioScriptOutput.empty())
+                    {
+                        std::string output = "OUTPUT: " + studioScriptOutput;
+                        if (output.size() > 140)
+                            output = output.substr(0, 137) + "...";
+                        hud.DrawText(output, studioScriptX + 10.0f,
+                                     studioScriptY + studioScriptHeight - 17.0f,
+                                     10.0f, glm::vec3(0.55f, 0.82f, 0.62f));
+                    }
+                }
+                else
+                {
+                    hud.DrawTextCentered("COMING SOON", cardStartX + contentWidth * 0.5f,
+                                         220.0f, 32.0f, glm::vec3(0.72f));
+                }
             }
-            duration_hours = body["durationHours"].get<long long>();
-            if (*duration_hours < 1 || *duration_hours > 8760) {
-                error(response, 400, "durationHours must be between 1 and 8760"); return;
-            }
         }
-        std::string expires_at;
-        if (duration_hours) {
-            expires_at = iso_time(std::chrono::system_clock::now() +
-                                  std::chrono::hours(*duration_hours));
-        }
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* target = prepare("SELECT 1 FROM users WHERE id=?");
-        sqlite3_bind_int64(target, 1, target_id);
-        const bool target_exists = sqlite3_step(target) == SQLITE_ROW;
-        sqlite3_finalize(target);
-        if (!target_exists) { error(response, 404, "User not found"); return; }
 
-        exec_sql("BEGIN IMMEDIATE");
-        sqlite3_stmt* stmt = prepare(
-            "INSERT INTO moderation_actions(target_user_id, actor_id, action, reason, expires_at, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?)");
-        sqlite3_bind_int64(stmt, 1, target_id);
-        sqlite3_bind_int64(stmt, 2, auth.id);
-        bind_text(stmt, 3, action);
-        bind_text(stmt, 4, reason);
-        if (expires_at.empty()) sqlite3_bind_null(stmt, 5);
-        else bind_text(stmt, 5, expires_at);
-        const std::string created_at = now_iso();
-        bind_text(stmt, 6, created_at);
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            exec_sql("ROLLBACK");
-            error(response, 500, "Could not apply moderation action"); return;
-        }
-        const long long action_id = sqlite3_last_insert_rowid(db);
-        sqlite3_finalize(stmt);
-        if (action == "ban") {
-            stmt = prepare("DELETE FROM sessions WHERE user_id=?");
-            sqlite3_bind_int64(stmt, 1, target_id);
-            if (sqlite3_step(stmt) != SQLITE_DONE) {
-                sqlite3_finalize(stmt);
-                exec_sql("ROLLBACK");
-                error(response, 500, "Could not revoke user sessions"); return;
-            }
-            sqlite3_finalize(stmt);
-            stmt = prepare("UPDATE users SET status='offline' WHERE id=?");
-            sqlite3_bind_int64(stmt, 1, target_id);
-            if (sqlite3_step(stmt) != SQLITE_DONE) {
-                sqlite3_finalize(stmt);
-                exec_sql("ROLLBACK");
-                error(response, 500, "Could not update user status"); return;
-            }
-            sqlite3_finalize(stmt);
-        }
-        exec_sql("COMMIT");
-        audit_log(auth.id, "moderation_" + action, "user", target_id, reason);
-        success(response, {
-            {"id", action_id}, {"targetUserId", target_id}, {"action", action},
-            {"reason", reason},
-            {"expiresAt", expires_at.empty() ? json(nullptr) : json(expires_at)},
-            {"createdAt", created_at}
-        }, 201);
-    });
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+        if (showDeviceConsent)
+        {
+            const float panelWidth = std::min(660.0f, screenWidth * 0.88f);
+            const float panelHeight = 252.0f;
+            const float panelX = (screenWidth - panelWidth) * 0.5f;
+            const float panelY = (screenHeight - panelHeight) * 0.5f;
+            const float buttonY = panelY + 190.0f;
+            const float buttonWidth = (panelWidth - 56.0f) * 0.5f;
+            const float leftButtonX = panelX + 16.0f;
+            const float rightButtonX = leftButtonX + buttonWidth + 24.0f;
 
-    server->Post(R"(/api/v1/admin/moderation/actions/(\d+)/revoke)", [](const httplib::Request& request, httplib::Response& response) {
-        AuthUser auth;
-        if (!require_admin(request, response, auth))
-            return;
-        const long long action_id = std::stoll(request.matches[1]);
-        const std::string revoked_at = now_iso();
-        std::lock_guard<std::mutex> lock(database_mutex);
-        sqlite3_stmt* stmt = prepare(
-            "UPDATE moderation_actions SET revoked_at=? WHERE id=? AND revoked_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at>?)");
-        bind_text(stmt, 1, revoked_at);
-        sqlite3_bind_int64(stmt, 2, action_id);
-        bind_text(stmt, 3, revoked_at);
-        if (sqlite3_step(stmt) != SQLITE_DONE) {
-            sqlite3_finalize(stmt);
-            error(response, 500, "Could not revoke moderation action"); return;
-        }
-        const bool changed = sqlite3_changes(db) > 0;
-        sqlite3_finalize(stmt);
-        if (!changed) { error(response, 404, "Active moderation action not found"); return; }
-        audit_log(auth.id, "revoke_moderation_action", "moderation_action", action_id);
-        success(response, {{"status", "revoked"}, {"revokedAt", revoked_at}});
-    });
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                     static_cast<float>(screenHeight), glm::vec3(0.0f), 0.72f);
+            hud.Rect(panelX, panelY, panelWidth, panelHeight,
+                     glm::vec3(0.10f, 0.13f, 0.19f), 1.0f);
+            hud.DrawText("OPTIONAL DEVICE IDENTIFIER REPORTING",
+                         panelX + 24.0f, panelY + 24.0f, 19.0f,
+                         glm::vec3(0.78f, 0.86f, 1.0f));
+            hud.DrawText("UAC's device ID includes your Windows account name and",
+                         panelX + 24.0f, panelY + 68.0f, 13.0f, glm::vec3(0.88f));
+            hud.DrawText("system volume serial. If allowed, it is sent to your configured API.",
+                         panelX + 24.0f, panelY + 91.0f, 13.0f, glm::vec3(0.88f));
+            hud.DrawText("The database stores only a keyed hash, not the raw identifier.",
+                         panelX + 24.0f, panelY + 114.0f, 13.0f, glm::vec3(0.88f));
+            hud.DrawText("Declining still allows generic anti-cheat event reports.",
+                         panelX + 24.0f, panelY + 137.0f, 13.0f, glm::vec3(0.88f));
+            hud.DrawText("Reporting requires HTTPS; declining does not block the game.",
+                         panelX + 24.0f, panelY + 160.0f, 13.0f, glm::vec3(0.88f));
 
-    server->set_exception_handler([](const httplib::Request&, httplib::Response& response, std::exception_ptr exception) {
-        try { std::rethrow_exception(exception); }
-        catch (const std::exception& ex) {
-            std::cerr << "Request error: " << ex.what() << '\n';
-            error(response, 500, "Internal server error");
+            hud.Rect(leftButtonX, buttonY, buttonWidth, 40.0f,
+                     glm::vec3(0.22f, 0.40f, 0.72f), 1.0f);
+            hud.DrawTextCentered("ALLOW THIS SESSION",
+                                 leftButtonX + buttonWidth * 0.5f,
+                                 buttonY + 12.0f, 13.0f, glm::vec3(1.0f));
+            hud.Rect(rightButtonX, buttonY, buttonWidth, 40.0f,
+                     glm::vec3(0.20f, 0.23f, 0.29f), 1.0f);
+            hud.DrawTextCentered("CONTINUE WITHOUT IT",
+                                 rightButtonX + buttonWidth * 0.5f,
+                                 buttonY + 12.0f, 13.0f, glm::vec3(1.0f));
         }
-    });
+#endif
 
-    std::cout << "Klyro backend listening on "
-              << (tls_cert.empty() ? "http://" : "https://") << host << ":" << port << '\n';
-    if (!server->listen(host.c_str(), port)) {
-        std::cerr << "Failed to start server\n";
-        sqlite3_close(db);
-        return 1;
+        hud.End();
+
+        window.SwapBuffers();
     }
 
-    sqlite3_close(db);
+    // ---- Clean shutdown: the X button, Alt+F4 and the menu's quit all end up here ----
+    window.SetCursorCaptured(false);
+
+    // 1. Let a game start that is still in flight finish.
+    if (gameLaunchThread.joinable())
+        gameLaunchThread.join();
+    if (gameLaunchComplete && gameLaunchSucceeded && gameLaunchGameId > 0)
+    {
+        const ApiResult leaveResult = api.LeaveGame(gameLaunchGameId);
+        if (!leaveResult.ok)
+            std::cerr << "Could not leave game server: " << leaveResult.message << "\n";
+    }
+    stopMultiplayer();
+    if (pageStatusIsError && !pageStatus.empty())
+        std::cerr << pageStatus << "\n";
+
+    // 2. Stop the anti-cheat while everything else is still alive.
+    try
+    {
+        antiCheat.Stop();
+    }
+    catch (const std::exception& failure)
+    {
+        std::cerr << "Anti-cheat shutdown failed: " << failure.what() << "\n";
+    }
+    catch (...)
+    {
+        std::cerr << "Anti-cheat shutdown failed\n";
+    }
+
+    // 3. Make sure the GPU is done before the GL objects are destroyed.
+    glFinish();
     return 0;
 }
+
+#ifdef _WIN32
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
+{
+    return RunApp();
+}
+#else
+int main()
+{
+    return RunApp();
+}
+#endif
