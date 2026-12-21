@@ -2125,7 +2125,7 @@ static int RunApp()
                                 [&](const StudioPart& part) { return part.name == name; }));
                             studioProject.parts.push_back({
                                 name, {0.0f, 0.5f, 0.0f}, {2.0f, 1.0f, 2.0f},
-                                glm::vec3(0.0f), {0.25f, 0.72f, 0.48f},
+                                {0.0f}, {0.25f, 0.72f, 0.48f},
                             });
                             studioSelectedPart =
                                 static_cast<int>(studioProject.parts.size()) - 1;
@@ -2783,7 +2783,10 @@ static int RunApp()
                 hud.DrawText("E: BREAK BLOCK   Q: PLACE BLOCK",
                              20.0f, screenHeight - 38.0f, 14.0f,
                              glm::vec3(0.90f));
-            // Crosshair removed
+            if (cursorCaptured)
+            {
+                hud.DrawCrosshair(gun.Recoil() * 8.0f, hitFlash > 0.0f);
+            }
 
             // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
             if (gun.Raised() > 0.5f)
