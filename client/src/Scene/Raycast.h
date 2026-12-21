@@ -85,8 +85,14 @@ inline RayHit Raycast(const glm::vec3& origin, const glm::vec3& direction, float
             boxes[i].min - glm::vec3(padding),
             boxes[i].max + glm::vec3(padding)
         };
-        if (RayVsBox(origin, dir, paddedBox, distance, normal) && distance < best.distance)
+        // turn the ray instead of the box, so rotated boxes still work
+        const glm::mat3 axes = BoxAxes(boxes[i]);
+        const glm::mat3 back = glm::transpose(axes);
+        const glm::vec3 centre = (boxes[i].min + boxes[i].max) * 0.5f;
+        if (RayVsBox(centre + back * (origin - centre), back * dir, paddedBox,
+                     distance, normal) && distance < best.distance)
         {
+            normal = axes * normal;
             best.hit = true;
             best.distance = distance;
             best.normal = normal;
