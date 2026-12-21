@@ -13,4 +13,4 @@ binding = "ASSETS"
 bucket_name = "klyro-assets"
 
 [vars]
-ASSET_BASE_URL = "https://klyro.whisk918.workers.dev/assets"
+ASSET_BASE_URL = "https://klyro.lineddots.workers.dev/assets"
