@@ -5,7 +5,7 @@ compatibility_date = "2026-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "klyro-db"
-database_id = "96de784d-2bb6-497a-94c0-8316a8af5836"
+database_id = "7d59cf27-c3c7-4008-8ff5-a29126c5f20e"
 migrations_dir = "migrations"
 
 [[r2_buckets]]
@@ -13,4 +13,4 @@ binding = "ASSETS"
 bucket_name = "klyro-assets"
 
 [vars]
-ASSET_BASE_URL = "https://klyro.whisk918.workers.dev/assets"
+ASSET_BASE_URL = "https://klyro.lineddots.workers.dev/assets"

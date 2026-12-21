@@ -45,7 +45,7 @@ local testing of this feature requires running the backend with TLS.
 
 ### Windows client
 
-The client uses the deployed API at `https://klyro.whisk918.workers.dev` by default. To use a local backend during development, set `KLYRO_API_URL` before launching:
+The client uses the deployed API at `https://klyro.lineddots.workers.dev` by default. To use a local backend during development, set `KLYRO_API_URL` before launching:
 
 ```powershell
 $env:KLYRO_API_URL="http://127.0.0.1:8080"
