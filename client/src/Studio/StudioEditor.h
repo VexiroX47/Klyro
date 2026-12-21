@@ -47,7 +47,8 @@ struct StudioEditor
 
         // Camera: hold right mouse to look, WASD to fly, E/Q for up/down
         const bool looking = !popup && window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT);
-        window.SetCursorCaptured(looking);
+        if (looking != wasLooking) window.SetCursorCaptured(looking);
+        wasLooking = looking;
         if (looking) camera.Rotate(look.x, look.y);
         if (!popup)
         {
@@ -260,7 +261,7 @@ struct StudioEditor
 
 private:
     int mode = 1, popup = 0, drag = -1, first = 0;
-    bool click = false, popupShown = false, delWasDown = false;
+    bool click = false, popupShown = false, delWasDown = false, wasLooking = false;
     float ui = 1, startValue = 0, startAngle = 0, turnSign = 1;
     glm::vec2 mouse{0}, startMouse{0}, screenAxis{0}, screen{1};
     glm::mat4 vp{1.0f};
