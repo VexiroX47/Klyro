@@ -72,6 +72,8 @@ ApiResult ApiClient::Request(const char* method, const std::string& path,
             result = http.Post(path, headers, payload, "application/json");
         else if (std::string(method) == "PATCH")
             result = http.Patch(path, headers, payload, "application/json");
+        else if (std::string(method) == "DELETE")
+            result = http.Delete(path, headers);
         else
             return {false, 0, "Unsupported request", nlohmann::json::object()};
     } else {
@@ -84,6 +86,8 @@ ApiResult ApiClient::Request(const char* method, const std::string& path,
             result = http.Post(path, headers, payload, "application/json");
         else if (std::string(method) == "PATCH")
             result = http.Patch(path, headers, payload, "application/json");
+        else if (std::string(method) == "DELETE")
+            result = http.Delete(path, headers);
         else
             return {false, 0, "Unsupported request", nlohmann::json::object()};
     }
@@ -164,7 +168,7 @@ ApiResult ApiClient::FetchMe()
 
 ApiResult ApiClient::FetchGames()
 {
-    ApiResult result = Request("GET", "/api/v1/games");
+    ApiResult result = Request("GET", "/api/v1/games?limit=100");
     m_Games.clear();
     if (result.ok && result.data.contains("games"))
     {
@@ -172,6 +176,7 @@ ApiResult ApiClient::FetchGames()
         {
             KlyroGame item;
             item.id = game.value("id", 0LL);
+            item.ownerId = game.value("ownerId", 0LL);
             item.name = game.value("name", "Untitled");
             item.description = game.value("description", "");
             item.genre = game.value("genre", "All");
@@ -181,6 +186,11 @@ ApiResult ApiClient::FetchGames()
         }
     }
     return result;
+}
+
+ApiResult ApiClient::DeleteGame(long long gameId)
+{
+    return Request("DELETE", "/api/v1/games/" + std::to_string(gameId), {}, true);
 }
 
 ApiResult ApiClient::VisitGame(long long gameId)
@@ -330,10 +340,11 @@ ApiResult ApiClient::UpdateAvatarColor(const std::string& color)
     return result;
 }
 
-ApiResult ApiClient::CreateGame(const std::string& name, const std::string& description)
+ApiResult ApiClient::CreateGame(const std::string& name, const std::string& description,
+                                const std::string& genre)
 {
     return Request("POST", "/api/v1/games",
                    {{"name", name}, {"description", description},
-                    {"genre", "All"}, {"maxPlayers", 50}, {"isPrivate", false}},
+                    {"genre", genre}, {"maxPlayers", 50}, {"isPrivate", false}},
                    true);
 }

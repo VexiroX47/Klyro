@@ -19,6 +19,7 @@ struct KlyroUser
 struct KlyroGame
 {
     long long id = 0;
+    long long ownerId = 0;
     std::string name;
     std::string description;
     std::string genre;
@@ -45,6 +46,7 @@ public:
     ApiResult Logout();
     ApiResult FetchMe();
     ApiResult FetchGames();
+    ApiResult DeleteGame(long long gameId);
     ApiResult VisitGame(long long gameId);
     ApiResult JoinGame(long long gameId);
     ApiResult SyncGame(long long gameId, float x, float y, float z, float yaw);
@@ -70,7 +72,8 @@ public:
     ApiResult FetchEconomy();
     ApiResult UpdateProfile(const std::string& displayName, const std::string& bio);
     ApiResult UpdateAvatarColor(const std::string& color);
-    ApiResult CreateGame(const std::string& name, const std::string& description);
+    ApiResult CreateGame(const std::string& name, const std::string& description,
+                         const std::string& genre = "Custom");
 
     bool IsLoggedIn() const { return !m_Token.empty(); }
     const std::string& Token() const { return m_Token; }

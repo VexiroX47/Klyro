@@ -51,6 +51,27 @@ struct Impact
     float age = 0.0f;
 };
 
+struct WorldBlock
+{
+    glm::vec3 position;
+    glm::vec3 size;
+    glm::vec3 color;
+};
+
+static glm::mat4 BlockMatrix(const WorldBlock& block)
+{
+    glm::mat4 matrix = glm::translate(
+        glm::mat4(1.0f), block.position + glm::vec3(0.0f, block.size.y * 0.5f, 0.0f));
+    return glm::scale(matrix, block.size);
+}
+
+static int BlockTerrainHeight(int x, int z)
+{
+    return 1 + static_cast<int>(
+        (std::sin(static_cast<float>(x) * 0.55f) +
+         std::cos(static_cast<float>(z) * 0.45f) + 2.0f) * 0.5f);
+}
+
 struct RemoteAvatar
 {
     Character character;
@@ -177,6 +198,61 @@ static int RunApp()
     }
 
     std::vector<Box> colliders;
+    std::vector<WorldBlock> gameBlocks;
+    bool blockSandboxMode = false;
+    std::string activeGameGenre;
+    auto addGameBlock = [&](const glm::vec3& position, const glm::vec3& size,
+                            const glm::vec3& color)
+    {
+        gameBlocks.push_back({position, size, color});
+        const glm::vec3 half = size * 0.5f;
+        colliders.push_back({
+            {position.x - half.x, position.y, position.z - half.z},
+            {position.x + half.x, position.y + size.y, position.z + half.z}});
+    };
+    auto buildGameWorld = [&](const std::string& genre)
+    {
+        gameBlocks.clear();
+        colliders.clear();
+        blockSandboxMode = genre == "Block Sandbox";
+        if (genre == "Platformer")
+        {
+            addGameBlock({0.0f, 0.35f, 5.0f}, {6.0f, 0.7f, 4.0f},
+                         {0.25f, 0.72f, 0.38f});
+            addGameBlock({-3.0f, 1.0f, 0.0f}, {4.0f, 0.6f, 4.0f},
+                         {0.25f, 0.52f, 0.88f});
+            addGameBlock({2.0f, 1.65f, -5.0f}, {4.0f, 0.6f, 4.0f},
+                         {0.78f, 0.38f, 0.82f});
+            addGameBlock({5.0f, 2.3f, -10.0f}, {4.0f, 0.6f, 4.0f},
+                         {0.92f, 0.63f, 0.22f});
+            addGameBlock({0.0f, 2.95f, -15.0f}, {7.0f, 0.6f, 5.0f},
+                         {0.88f, 0.30f, 0.24f});
+            return glm::vec3(0.0f, 0.0f, 9.0f);
+        }
+        if (blockSandboxMode)
+        {
+            for (int x = -5; x <= 5; ++x)
+            {
+                for (int z = 4; z <= 14; ++z)
+                {
+                    const int height = BlockTerrainHeight(x, z);
+                    for (int y = -2; y < height; ++y)
+                    {
+                        const glm::vec3 color = y == height - 1
+                            ? glm::vec3(0.30f, 0.62f, 0.28f)
+                            : y >= 0 ? glm::vec3(0.48f, 0.32f, 0.19f)
+                                     : glm::vec3(0.38f, 0.40f, 0.44f);
+                        addGameBlock(
+                            {static_cast<float>(x), static_cast<float>(y),
+                             static_cast<float>(z)},
+                            glm::vec3(1.0f), color);
+                    }
+                }
+            }
+            return glm::vec3(0.0f, static_cast<float>(BlockTerrainHeight(0, 9)), 9.0f);
+        }
+        return glm::vec3(0.0f, 0.0f, 9.0f);
+    };
 
     // The gun and the hands holding it (Assets\Models\gun.glb)
     ViewModel viewModel(assetDir, "gun.glb");
@@ -268,8 +344,11 @@ static int RunApp()
     bool key1WasDown = false;
     bool fireWasDown = false;
     bool keyRWasDown = false;
+    bool keyEWasDown = false;
+    bool keyQWasDown = false;
     bool homeScreen = true;
     bool escapeWasDown = false;
+    bool shiftWasDown = false;
     bool mouseWasDown = false;
     int activePage = 0;
     nlohmann::json pageMessages = nlohmann::json::array();
@@ -295,7 +374,11 @@ static int RunApp()
     float bobPhase = 0.0f;
 
     // --- In-game menu + chat (Roblox style) ---
-    bool menuOpen = false;           // the Resume / Leave Game panel
+    bool menuOpen = false;
+    int menuTab = 1;
+    int menuPlayerScroll = 0;
+    bool shiftLockEnabled = false;
+    bool shiftMouseLocked = true;
     bool chatOpen = false;           // chat box open and taking keyboard input
     bool cursorCaptured = false;     // mirrors window.SetCursorCaptured so we only call it on changes
     bool slashWasDown = false;
@@ -319,6 +402,7 @@ static int RunApp()
     bool gameLaunchComplete = false;
     bool gameLaunchSucceeded = false;
     std::string gameLaunchError;
+    std::string gameLaunchGenre;
     nlohmann::json gameLaunchResponse = nlohmann::json::object();
     long long gameLaunchGameId = 0;
     std::thread multiplayerThread;
@@ -330,6 +414,9 @@ static int RunApp()
     std::string multiplayerError;
     long long activeGameId = 0;
     std::map<long long, RemoteAvatar> remoteAvatars;
+    bool showMyGames = false;
+    bool customGameEditor = false;
+    long long pendingDeleteGameId = 0;
 
     auto stopMultiplayer = [&]()
     {
@@ -350,6 +437,10 @@ static int RunApp()
             }
         }
         activeGameId = 0;
+        gameBlocks.clear();
+        colliders.clear();
+        blockSandboxMode = false;
+        activeGameGenre.clear();
         remoteAvatars.clear();
         std::string error;
         {
@@ -433,9 +524,9 @@ static int RunApp()
         return true;
     };
 
-    auto enterGame = [&]()
+    auto enterGame = [&](const glm::vec3& spawnPosition)
     {
-        player.position = glm::vec3(0.0f, 0.0f, 9.0f);
+        player.position = spawnPosition;
         player.velocity = glm::vec3(0.0f);
         player.camera.pitch = 0.0f;
         impacts.clear();
@@ -458,11 +549,20 @@ static int RunApp()
         }
 
         gameLaunchPending = true;
+        std::string genre = "Custom";
+        for (const KlyroGame& game : api.Games())
+        {
+            if (game.id == gameId)
+            {
+                genre = game.genre;
+                break;
+            }
+        }
         pageStatus = "Starting game...";
         pageStatusIsError = false;
         try
         {
-            gameLaunchThread = std::thread([&, gameId, includeDeviceIdentifier]()
+            gameLaunchThread = std::thread([&, gameId, genre, includeDeviceIdentifier]()
             {
                 bool succeeded = false;
                 std::string error;
@@ -505,6 +605,7 @@ static int RunApp()
                 gameLaunchError = std::move(error);
                 gameLaunchResponse = std::move(joinResponse);
                 gameLaunchGameId = gameId;
+                gameLaunchGenre = genre;
                 gameLaunchComplete = true;
             });
         }
@@ -515,6 +616,34 @@ static int RunApp()
             pageStatusIsError = true;
             return false;
         }
+        return true;
+    };
+
+    auto publishGame = [&](const std::string& name, const std::string& description,
+                           const std::string& genre)
+    {
+        const ApiResult createResult = api.CreateGame(name, description, genre);
+        if (!createResult.ok)
+        {
+            pageStatus = createResult.message;
+            pageStatusIsError = true;
+            return false;
+        }
+
+        showMyGames = true;
+        customGameEditor = false;
+        pageTextField = -1;
+        const ApiResult gamesResult = api.FetchGames();
+        gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+        if (!gamesResult.ok)
+        {
+            pageStatus = "Game published, but the catalog could not be refreshed: " +
+                gamesResult.message;
+            pageStatusIsError = true;
+            return true;
+        }
+        pageStatus = "Game published to the server";
+        pageStatusIsError = false;
         return true;
     };
 
@@ -597,6 +726,7 @@ static int RunApp()
         bool launchComplete = false;
         bool launchSucceeded = false;
         std::string launchError;
+        std::string launchGenre;
         nlohmann::json launchResponse = nlohmann::json::object();
         long long launchGameId = 0;
         {
@@ -606,6 +736,7 @@ static int RunApp()
                 launchComplete = true;
                 launchSucceeded = gameLaunchSucceeded;
                 launchError = std::move(gameLaunchError);
+                launchGenre = std::move(gameLaunchGenre);
                 launchResponse = std::move(gameLaunchResponse);
                 launchGameId = gameLaunchGameId;
                 gameLaunchComplete = false;
@@ -619,7 +750,8 @@ static int RunApp()
             if (launchSucceeded)
             {
                 activeGameId = launchGameId;
-                enterGame();
+                activeGameGenre = launchGenre;
+                enterGame(buildGameWorld(activeGameGenre));
                 character.SetShirtColor(AvatarColor(api.CurrentUser().avatarColor));
                 {
                     std::lock_guard<std::mutex> lock(multiplayerMutex);
@@ -690,15 +822,24 @@ static int RunApp()
         const float menuBtnX = 12.0f * ui;
         const float chatBtnX = menuBtnX + btnSize + btnGap;
 
-        const float pausePanelW = 340.0f * ui;
-        const float pausePanelH = 230.0f * ui;
-        const float pausePanelX = (screenWidth - pausePanelW) * 0.5f;
-        const float pausePanelY = (screenHeight - pausePanelH) * 0.5f;
-        const float pauseBtnW = pausePanelW - 60.0f * ui;
-        const float pauseBtnH = 48.0f * ui;
-        const float pauseBtnX = pausePanelX + 30.0f * ui;
-        const float resumeBtnY = pausePanelY + 84.0f * ui;
-        const float leaveBtnY = resumeBtnY + pauseBtnH + 16.0f * ui;
+        const float menuNavHeight = 54.0f * ui;
+        const float menuMargin = 18.0f * ui;
+        const float menuInviteY = menuNavHeight + 16.0f * ui;
+        const float menuInviteHeight = 42.0f * ui;
+        const float menuPeopleRowsY = menuInviteY + menuInviteHeight + 10.0f * ui;
+        const float menuPlayerRowHeight = 54.0f * ui;
+        const size_t menuVisiblePlayers = static_cast<size_t>(std::max(
+            1.0f, std::floor((screenHeight - menuPeopleRowsY - menuMargin) /
+                             menuPlayerRowHeight)));
+        const float menuHomeButtonWidth =
+            std::min(360.0f * ui, screenWidth - 2.0f * menuMargin);
+        const float menuHomeButtonHeight = 48.0f * ui;
+        const float menuHomeButtonX = (screenWidth - menuHomeButtonWidth) * 0.5f;
+        const float menuResumeY = screenHeight * 0.42f;
+        const float menuLeaveY = menuResumeY + menuHomeButtonHeight + 16.0f * ui;
+        const float menuSettingsRowY = menuNavHeight + 34.0f * ui;
+        const float menuSettingsToggleX = screenWidth - menuMargin - 120.0f * ui;
+        const float menuSettingsToggleY = menuSettingsRowY + 12.0f * ui;
 
         const float chatX = 12.0f * ui;
         const float chatY = btnY + btnSize + 10.0f * ui;
@@ -713,6 +854,46 @@ static int RunApp()
                    mousePosition.y >= y && mousePosition.y <= y + h;
         };
 
+        nlohmann::json menuPlayerList = nlohmann::json::array();
+        if (activeGameId > 0)
+        {
+            const KlyroUser& currentUser = api.CurrentUser();
+            menuPlayerList.push_back({
+                {"userId", currentUser.id},
+                {"displayName", currentUser.displayName.empty()
+                     ? currentUser.username : currentUser.displayName},
+                {"avatarColor", currentUser.avatarColor},
+                {"isSelf", true},
+            });
+
+            nlohmann::json players;
+            {
+                std::lock_guard<std::mutex> lock(multiplayerMutex);
+                players = multiplayerSnapshot;
+            }
+            if (players.is_array())
+            {
+                for (const auto& entry : players)
+                {
+                    if (!entry.is_object() || !entry.contains("userId") ||
+                        !entry["userId"].is_number_integer() ||
+                        entry["userId"].get<long long>() == currentUser.id)
+                        continue;
+                    menuPlayerList.push_back(entry);
+                }
+            }
+        }
+        const int maxMenuPlayerScroll = std::max(
+            0, static_cast<int>(menuPlayerList.size()) -
+                   static_cast<int>(menuVisiblePlayers));
+        menuPlayerScroll = std::clamp(menuPlayerScroll, 0, maxMenuPlayerScroll);
+        if (menuOpen && menuTab == 1 && scrollDelta != 0.0f)
+        {
+            menuPlayerScroll = std::clamp(
+                menuPlayerScroll + (scrollDelta > 0.0f ? -1 : 1),
+                0, maxMenuPlayerScroll);
+        }
+
         // --- Escape: close chat, otherwise open/close the menu ---
         bool escapeDown = window.IsKeyDown(GLFW_KEY_ESCAPE);
         if (escapeDown && !escapeWasDown && !homeScreen)
@@ -724,6 +905,11 @@ static int RunApp()
             else
             {
                 menuOpen = !menuOpen;
+                if (menuOpen)
+                {
+                    menuTab = 1;
+                    menuPlayerScroll = 0;
+                }
             }
         }
         escapeWasDown = escapeDown;
@@ -769,14 +955,80 @@ static int RunApp()
         slashWasDown = slashDown;
         enterWasDown = enterDown;
 
-        // --- Clicks on the in-game buttons and the menu panel ---
-        // (these only work while the cursor is free: menu/chat open, or Left Alt held)
+        // --- Clicks on the in-game buttons and pause menu ---
         if (!homeScreen && mousePressed && !cursorCaptured)
         {
-            if (inside(menuBtnX, btnY, btnSize, btnSize))
+            if (menuOpen)
             {
-                menuOpen = !menuOpen;
-                if (menuOpen) chatOpen = false;
+                const float menuTabWidth =
+                    static_cast<float>(screenWidth) / 6.0f;
+                if (mousePosition.y <= menuNavHeight)
+                {
+                    menuTab = std::clamp(
+                        static_cast<int>(mousePosition.x / menuTabWidth), 0, 5);
+                }
+                else if (menuTab == 0 &&
+                         inside(menuHomeButtonX, menuResumeY, menuHomeButtonWidth,
+                                menuHomeButtonHeight))
+                {
+                    menuOpen = false;
+                }
+                else if (menuTab == 0 &&
+                         inside(menuHomeButtonX, menuLeaveY, menuHomeButtonWidth,
+                                menuHomeButtonHeight))
+                {
+                    stopMultiplayer();
+                    menuOpen = false;
+                    chatOpen = false;
+                    homeScreen = true;
+                }
+                else if (menuTab == 1)
+                {
+                    const float addFriendX =
+                        screenWidth - menuMargin - 132.0f * ui;
+                    const size_t visibleCount = std::min(
+                        menuVisiblePlayers,
+                        menuPlayerList.size() -
+                            std::min(static_cast<size_t>(menuPlayerScroll),
+                                     menuPlayerList.size()));
+                    for (size_t row = 0; row < visibleCount; ++row)
+                    {
+                        const size_t playerIndex =
+                            static_cast<size_t>(menuPlayerScroll) + row;
+                        const float rowY = menuPeopleRowsY +
+                            static_cast<float>(row) * menuPlayerRowHeight;
+                        const auto& playerEntry = menuPlayerList[playerIndex];
+                        if (!playerEntry.value("isSelf", false) &&
+                            inside(addFriendX, rowY, 120.0f * ui,
+                                   menuPlayerRowHeight - 8.0f * ui))
+                        {
+                            const ApiResult result = api.SendFriendRequest(
+                                playerEntry.value("userId", 0LL));
+                            pageStatus = result.ok
+                                ? "Friend request sent"
+                                : result.message;
+                            pageStatusIsError = !result.ok;
+                            break;
+                        }
+                    }
+                }
+                else if (menuTab == 2 &&
+                         inside(menuSettingsToggleX, menuSettingsToggleY,
+                                120.0f * ui, 32.0f * ui))
+                {
+                    shiftLockEnabled = !shiftLockEnabled;
+                    if (shiftLockEnabled)
+                        shiftMouseLocked = true;
+                }
+                mousePressed = false;
+                fireSuppress = true;
+            }
+            else if (inside(menuBtnX, btnY, btnSize, btnSize))
+            {
+                menuOpen = true;
+                menuTab = 1;
+                menuPlayerScroll = 0;
+                chatOpen = false;
                 mousePressed = false;
                 fireSuppress = true;
             }
@@ -789,22 +1041,6 @@ static int RunApp()
                     chatInput.clear();
                 }
                 mousePressed = false;
-                fireSuppress = true;
-            }
-            else if (menuOpen)
-            {
-                if (inside(pauseBtnX, resumeBtnY, pauseBtnW, pauseBtnH))
-                {
-                    menuOpen = false;
-                }
-                else if (inside(pauseBtnX, leaveBtnY, pauseBtnW, pauseBtnH))
-                {
-                    stopMultiplayer();
-                    menuOpen = false;
-                    chatOpen = false;
-                    homeScreen = true;
-                }
-                mousePressed = false;   // don't let this click fall through to the home screen
                 fireSuppress = true;
             }
         }
@@ -897,9 +1133,18 @@ static int RunApp()
         }
         backspaceWasDown = backspaceDown;
 
-        // --- Mouse capture: only look around when no UI is open (hold Left Alt for a free cursor) ---
+        const bool shiftDown =
+            window.IsKeyDown(GLFW_KEY_LEFT_SHIFT) ||
+            window.IsKeyDown(GLFW_KEY_RIGHT_SHIFT);
+        if (shiftDown && !shiftWasDown && shiftLockEnabled &&
+            !homeScreen && !menuOpen && !chatOpen)
+            shiftMouseLocked = !shiftMouseLocked;
+        shiftWasDown = shiftDown;
+
+        // --- Mouse capture: Alt temporarily frees the cursor; Shift Lock toggles it ---
         bool altDown = window.IsKeyDown(GLFW_KEY_LEFT_ALT);
-        bool wantCaptured = !homeScreen && !menuOpen && !chatOpen && !altDown;
+        bool wantCaptured = !homeScreen && !menuOpen && !chatOpen && !altDown &&
+                            (!shiftLockEnabled || shiftMouseLocked);
         if (wantCaptured != cursorCaptured)
         {
             window.SetCursorCaptured(wantCaptured);
@@ -941,11 +1186,62 @@ static int RunApp()
             keyRWasDown = keyR;
 
             bool key1 = window.IsKeyDown(GLFW_KEY_1);
-            if (key1 && !key1WasDown && !chatOpen)
+            if (key1 && !key1WasDown && !chatOpen && !blockSandboxMode)
             {
                 gun.ToggleEquip();
             }
             key1WasDown = key1;
+
+            const bool keyE = window.IsKeyDown(GLFW_KEY_E);
+            const bool keyQ = window.IsKeyDown(GLFW_KEY_Q);
+            if (blockSandboxMode && !chatOpen)
+            {
+                if (keyE && !keyEWasDown)
+                {
+                    const RayHit hit = Raycast(
+                        player.camera.position, player.camera.Forward(), 7.0f, colliders);
+                    if (hit.hit && hit.boxIndex >= 0)
+                    {
+                        const size_t index = static_cast<size_t>(hit.boxIndex);
+                        gameBlocks.erase(gameBlocks.begin() + index);
+                        colliders.erase(colliders.begin() + index);
+                    }
+                }
+                if (keyQ && !keyQWasDown)
+                {
+                    const RayHit hit = Raycast(
+                        player.camera.position, player.camera.Forward(), 7.0f, colliders);
+                    if (hit.hit && hit.boxIndex >= 0)
+                    {
+                        const WorldBlock target = gameBlocks[static_cast<size_t>(hit.boxIndex)];
+                        const glm::vec3 position = target.position + hit.normal;
+                        const Box newBox{position - glm::vec3(0.5f),
+                                         position + glm::vec3(0.5f, 1.0f, 0.5f)};
+                        const Box playerBox{
+                            player.position - glm::vec3(player.radius, 0.0f, player.radius),
+                            player.position + glm::vec3(player.radius, player.height,
+                                                         player.radius)};
+                        const bool overlapsPlayer =
+                            playerBox.min.x < newBox.max.x && playerBox.max.x > newBox.min.x &&
+                            playerBox.min.y < newBox.max.y && playerBox.max.y > newBox.min.y &&
+                            playerBox.min.z < newBox.max.z && playerBox.max.z > newBox.min.z;
+                        const bool overlapsBlock = std::any_of(
+                            colliders.begin(), colliders.end(), [&](const Box& existing)
+                            {
+                                return existing.min.x < newBox.max.x &&
+                                       existing.max.x > newBox.min.x &&
+                                       existing.min.y < newBox.max.y &&
+                                       existing.max.y > newBox.min.y &&
+                                       existing.min.z < newBox.max.z &&
+                                       existing.max.z > newBox.min.z;
+                            });
+                        if (!overlapsPlayer && !overlapsBlock)
+                            addGameBlock(position, glm::vec3(1.0f), target.color);
+                    }
+                }
+            }
+            keyEWasDown = keyE;
+            keyQWasDown = keyQ;
 
             fireHeld = mouseDown && cursorCaptured && !fireSuppress;
             firePressed = fireHeld && !fireWasDown;
@@ -1051,7 +1347,7 @@ static int RunApp()
         hitFlash = std::max(0.0f, hitFlash - deltaTime);
         chatShowTimer = std::max(0.0f, chatShowTimer - deltaTime);
 
-        if (gun.Update(deltaTime, fireHeld, firePressed))
+        if (!blockSandboxMode && gun.Update(deltaTime, fireHeld, firePressed))
         {
             // The shot: a ray from your eye, straight through the crosshair
             RayHit hit = Raycast(player.camera.position, player.camera.Forward(), gun.range, colliders);
@@ -1543,13 +1839,126 @@ static int RunApp()
             {
                 const float formX = cardStartX + 24.0f;
                 const float formWidth = contentWidth - 48.0f;
-                if (mousePosition.x >= formX && mousePosition.x <= formX + formWidth &&
-                    mousePosition.y >= 184.0f && mousePosition.y <= 226.0f)
+                const float tabY = 146.0f;
+                const float tabWidth = 142.0f;
+                if (mousePosition.y >= tabY && mousePosition.y <= tabY + 36.0f &&
+                    mousePosition.x >= formX && mousePosition.x <= formX + tabWidth)
+                {
+                    showMyGames = false;
+                    customGameEditor = false;
+                    pageTextField = -1;
+                    pendingDeleteGameId = 0;
+                }
+                else if (mousePosition.y >= tabY && mousePosition.y <= tabY + 36.0f &&
+                         mousePosition.x >= formX + tabWidth + 10.0f &&
+                         mousePosition.x <= formX + tabWidth * 2.0f + 10.0f)
+                {
+                    showMyGames = true;
+                    pageTextField = -1;
+                    pendingDeleteGameId = 0;
+                    const ApiResult gamesResult = api.FetchGames();
+                    gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                    if (!gamesResult.ok)
+                    {
+                        pageStatus = gamesResult.message;
+                        pageStatusIsError = true;
+                    }
+                }
+                else if (showMyGames)
+                {
+                    size_t ownedIndex = 0;
+                    for (const KlyroGame& game : api.Games())
+                    {
+                        if (game.ownerId != api.CurrentUser().id)
+                            continue;
+                        if (ownedIndex >= 5)
+                            break;
+                        const float rowY = 204.0f + static_cast<float>(ownedIndex) * 46.0f;
+                        const float confirmX = formX + formWidth - 210.0f;
+                        const float cancelX = formX + formWidth - 106.0f;
+                        if (mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
+                            pendingDeleteGameId == game.id &&
+                            mousePosition.x >= cancelX && mousePosition.x <= cancelX + 96.0f)
+                        {
+                            pendingDeleteGameId = 0;
+                            break;
+                        }
+                        if (mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
+                            pendingDeleteGameId == game.id &&
+                            mousePosition.x >= confirmX && mousePosition.x <= confirmX + 96.0f)
+                        {
+                            const ApiResult deleteResult = api.DeleteGame(game.id);
+                            if (!deleteResult.ok)
+                            {
+                                pageStatus = deleteResult.message;
+                                pageStatusIsError = true;
+                            }
+                            else
+                            {
+                                pendingDeleteGameId = 0;
+                                const ApiResult gamesResult = api.FetchGames();
+                                gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                                pageStatus = gamesResult.ok
+                                    ? "Game deleted"
+                                    : "Game deleted, but the catalog could not be refreshed: " +
+                                          gamesResult.message;
+                                pageStatusIsError = !gamesResult.ok;
+                            }
+                            break;
+                        }
+                        if (mousePosition.y >= rowY && mousePosition.y <= rowY + 36.0f &&
+                            mousePosition.x >= cancelX && mousePosition.x <= cancelX + 96.0f)
+                        {
+                            pendingDeleteGameId = game.id;
+                            break;
+                        }
+                        ++ownedIndex;
+                    }
+                }
+                else if (!customGameEditor)
+                {
+                    const float choiceX = formX;
+                    const float choiceWidth = std::min(formWidth, 520.0f);
+                    if (mousePosition.x >= choiceX &&
+                        mousePosition.x <= choiceX + choiceWidth &&
+                        mousePosition.y >= 198.0f && mousePosition.y <= 248.0f)
+                    {
+                        customGameEditor = true;
+                    }
+                    else if (mousePosition.x >= choiceX &&
+                             mousePosition.x <= choiceX + choiceWidth &&
+                             mousePosition.y >= 270.0f && mousePosition.y <= 318.0f)
+                    {
+                        publishGame("Platformer Adventure",
+                                    "Jump across floating platforms and reach the finish.",
+                                    "Platformer");
+                    }
+                    else if (mousePosition.x >= choiceX &&
+                             mousePosition.x <= choiceX + choiceWidth &&
+                             mousePosition.y >= 330.0f && mousePosition.y <= 378.0f)
+                    {
+                        publishGame("Block Builder",
+                                    "Explore a block-built landscape. Press E to break blocks and Q to place them.",
+                                    "Block Sandbox");
+                    }
+                }
+                else if (mousePosition.x >= formX &&
+                         mousePosition.x <= formX + 92.0f &&
+                         mousePosition.y >= 380.0f && mousePosition.y <= 422.0f)
+                {
+                    customGameEditor = false;
+                    pageTextField = -1;
+                }
+                else if (mousePosition.x >= formX &&
+                         mousePosition.x <= formX + formWidth &&
+                         mousePosition.y >= 214.0f && mousePosition.y <= 256.0f)
                     pageTextField = 4;
-                else if (mousePosition.x >= formX && mousePosition.x <= formX + formWidth &&
-                         mousePosition.y >= 250.0f && mousePosition.y <= 350.0f)
+                else if (mousePosition.x >= formX &&
+                         mousePosition.x <= formX + formWidth &&
+                         mousePosition.y >= 274.0f && mousePosition.y <= 350.0f)
                     pageTextField = 5;
-                else if (mousePosition.x >= formX && mousePosition.x <= formX + 150.0f &&
+                else if (mousePosition.x >= formX + 110.0f &&
+                         mousePosition.x <= formX + 260.0f &&
                          mousePosition.y >= 380.0f && mousePosition.y <= 422.0f)
                 {
                     if (gameNameInput.empty())
@@ -1557,40 +1966,25 @@ static int RunApp()
                         pageStatus = "Enter a game name before publishing";
                         pageStatusIsError = true;
                     }
+                    else if (publishGame(gameNameInput, gameDescriptionInput, "Custom"))
+                    {
+                        gameNameInput.clear();
+                        gameDescriptionInput.clear();
+                        pageTextField = -1;
+                    }
                     else
                     {
-                        const ApiResult createResult =
-                            api.CreateGame(gameNameInput, gameDescriptionInput);
-                        if (!createResult.ok)
-                        {
-                            pageStatus = createResult.message;
-                            pageStatusIsError = true;
-                        }
-                        else
-                        {
-                            gameNameInput.clear();
-                            gameDescriptionInput.clear();
-                            pageTextField = -1;
-                            const ApiResult gamesResult = api.FetchGames();
-                            gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
-                            if (!gamesResult.ok)
-                            {
-                                pageStatus = "Game published, but the catalog could not be refreshed: " +
-                                    gamesResult.message;
-                                pageStatusIsError = true;
-                            }
-                            else
-                            {
-                                activePage = 0;
-                                pageStatus = "Game published to the server";
-                                pageStatusIsError = false;
-                            }
-                        }
+                        pageTextField = -1;
                     }
-                    pageTextField = -1;
                 }
                 else
+                {
                     pageTextField = -1;
+                    if (showMyGames)
+                    {
+                        pendingDeleteGameId = 0;
+                    }
+                }
             }
 
             if (activePage == 1)
@@ -1672,6 +2066,11 @@ static int RunApp()
         shadowShader.Bind();
         shadowShader.SetMat4("lightSpaceMatrix", lightSpace);
         sunShadow.BeginPass();
+        for (const WorldBlock& block : gameBlocks)
+        {
+            shadowShader.SetMat4("model", BlockMatrix(block));
+            cube->Draw();
+        }
         for (const auto& entry : remoteAvatars)
             entry.second.character.DrawDepth(
                 shadowShader, *cube, entry.second.position, headAlpha);
@@ -1711,6 +2110,17 @@ static int RunApp()
         shader.SetMat4("model", glm::mat4(1.0f));
         ground->Draw();
 
+        for (const WorldBlock& block : gameBlocks)
+        {
+            Material material;
+            material.color = block.color;
+            material.specStrength = 0.03f;
+            material.shininess = 12.0f;
+            material.Apply(shader);
+            shader.SetMat4("model", BlockMatrix(block));
+            cube->Draw();
+        }
+
         for (const auto& entry : remoteAvatars)
             entry.second.character.Draw(
                 shader, *cube, entry.second.position, headAlpha);
@@ -1742,7 +2152,8 @@ static int RunApp()
         }
 
         // The gun and the hands holding it, drawn last and on top
-        if (gun.Raised() > 0.01f && player.camera.CurrentZoomDistance() <= 2.15f)
+        if (!blockSandboxMode && gun.Raised() > 0.01f &&
+            player.camera.CurrentZoomDistance() <= 2.15f)
         {
             viewModel.Draw(shader, view, gun, bob, *cube);
         }
@@ -1751,6 +2162,10 @@ static int RunApp()
         hud.Begin(screenWidth, screenHeight);
         if (!homeScreen)
         {
+            if (blockSandboxMode)
+                hud.DrawText("E: BREAK BLOCK   Q: PLACE BLOCK",
+                             20.0f, screenHeight - 38.0f, 14.0f,
+                             glm::vec3(0.90f));
             if (cursorCaptured)
             {
                 hud.DrawCrosshair(gun.Recoil() * 8.0f, hitFlash > 0.0f);
@@ -1785,30 +2200,201 @@ static int RunApp()
                 }
             }
 
-            // ---- Menu panel (Resume / Leave Game), drawn under the buttons ----
+            // ---- Full-screen pause menu ----
             if (menuOpen)
             {
                 hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
-                         static_cast<float>(screenHeight), glm::vec3(0.0f), 0.55f);
-                hud.Rect(pausePanelX, pausePanelY, pausePanelW, pausePanelH,
-                         glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
-                hud.DrawTextCentered("MENU", screenWidth * 0.5f, pausePanelY + 26.0f * ui, 24.0f * ui,
-                                     glm::vec3(0.55f, 0.70f, 1.0f));
+                         static_cast<float>(screenHeight), glm::vec3(0.025f, 0.030f, 0.040f), 0.96f);
+                hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth), menuNavHeight,
+                         glm::vec3(0.045f, 0.050f, 0.060f), 1.0f);
+                hud.Rect(0.0f, menuNavHeight - 1.0f * ui,
+                         static_cast<float>(screenWidth), 1.0f * ui,
+                         glm::vec3(0.20f, 0.22f, 0.25f), 1.0f);
 
-                bool resumeHover = inside(pauseBtnX, resumeBtnY, pauseBtnW, pauseBtnH);
-                hud.Rect(pauseBtnX, resumeBtnY, pauseBtnW, pauseBtnH,
-                         resumeHover ? glm::vec3(0.30f, 0.50f, 0.95f) : glm::vec3(0.24f, 0.42f, 0.82f), 1.0f);
-                hud.DrawTextCentered("RESUME", screenWidth * 0.5f, resumeBtnY + (pauseBtnH - 16.0f * ui) * 0.5f,
-                                     16.0f * ui, glm::vec3(1.0f));
+                const char* menuTabs[] = {
+                    "HOME", "PEOPLE", "SETTINGS", "REPORT", "HELP", "RECORD",
+                };
+                const float menuTabWidth =
+                    static_cast<float>(screenWidth) / 6.0f;
+                for (int i = 0; i < 6; ++i)
+                {
+                    const float tabX = menuTabWidth * static_cast<float>(i);
+                    if (i == menuTab)
+                    {
+                        hud.Rect(tabX, menuNavHeight - 3.0f * ui,
+                                 menuTabWidth, 3.0f * ui,
+                                 glm::vec3(0.82f, 0.84f, 0.87f), 1.0f);
+                    }
+                    hud.DrawTextCentered(
+                        menuTabs[i], tabX + menuTabWidth * 0.5f,
+                        (menuNavHeight - 14.0f * ui) * 0.5f,
+                        14.0f * ui,
+                        i == menuTab ? glm::vec3(0.95f) : glm::vec3(0.60f));
+                }
 
-                bool leaveHover = inside(pauseBtnX, leaveBtnY, pauseBtnW, pauseBtnH);
-                hud.Rect(pauseBtnX, leaveBtnY, pauseBtnW, pauseBtnH,
-                         leaveHover ? glm::vec3(0.70f, 0.26f, 0.26f) : glm::vec3(0.55f, 0.20f, 0.20f), 1.0f);
-                hud.DrawTextCentered("LEAVE GAME", screenWidth * 0.5f, leaveBtnY + (pauseBtnH - 16.0f * ui) * 0.5f,
-                                     16.0f * ui, glm::vec3(1.0f));
+                const glm::vec3 rowColor(0.105f, 0.115f, 0.125f);
+                if (menuTab == 0)
+                {
+                    hud.DrawTextCentered("GAME MENU", screenWidth * 0.5f,
+                                         screenHeight * 0.30f, 22.0f * ui,
+                                         glm::vec3(0.92f));
+                    const bool resumeHover = inside(
+                        menuHomeButtonX, menuResumeY, menuHomeButtonWidth,
+                        menuHomeButtonHeight);
+                    hud.Rect(menuHomeButtonX, menuResumeY, menuHomeButtonWidth,
+                             menuHomeButtonHeight,
+                             resumeHover ? glm::vec3(0.27f, 0.29f, 0.32f) : rowColor,
+                             1.0f);
+                    hud.DrawTextCentered("RESUME", screenWidth * 0.5f,
+                                         menuResumeY + 16.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+                    const bool leaveHover = inside(
+                        menuHomeButtonX, menuLeaveY, menuHomeButtonWidth,
+                        menuHomeButtonHeight);
+                    hud.Rect(menuHomeButtonX, menuLeaveY, menuHomeButtonWidth,
+                             menuHomeButtonHeight,
+                             leaveHover ? glm::vec3(0.36f, 0.16f, 0.16f)
+                                        : glm::vec3(0.25f, 0.11f, 0.11f),
+                             1.0f);
+                    hud.DrawTextCentered("LEAVE GAME", screenWidth * 0.5f,
+                                         menuLeaveY + 16.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+                }
+                else if (menuTab == 1)
+                {
+                    hud.Rect(menuMargin, menuInviteY,
+                             screenWidth - 2.0f * menuMargin, menuInviteHeight,
+                             rowColor, 1.0f);
+                    hud.DrawText("Invite friends to join",
+                                 menuMargin + 18.0f * ui,
+                                 menuInviteY + 14.0f * ui,
+                                 14.0f * ui, glm::vec3(0.90f));
+
+                    const size_t visibleCount = std::min(
+                        menuVisiblePlayers,
+                        menuPlayerList.size() -
+                            std::min(static_cast<size_t>(menuPlayerScroll),
+                                     menuPlayerList.size()));
+                    for (size_t row = 0; row < visibleCount; ++row)
+                    {
+                        const size_t playerIndex =
+                            static_cast<size_t>(menuPlayerScroll) + row;
+                        const float rowY = menuPeopleRowsY +
+                            static_cast<float>(row) * menuPlayerRowHeight;
+                        const auto& playerEntry = menuPlayerList[playerIndex];
+                        hud.Rect(menuMargin, rowY,
+                                 screenWidth - 2.0f * menuMargin,
+                                 menuPlayerRowHeight - 4.0f * ui,
+                                 rowColor, 1.0f);
+                        const std::string name = playerEntry.value(
+                            "displayName", std::string("Player"));
+                        const glm::vec3 avatarColor = AvatarColor(
+                            playerEntry.value("avatarColor", std::string("blue")));
+                        const float avatarSize = 34.0f * ui;
+                        hud.Rect(menuMargin + 12.0f * ui, rowY + 6.0f * ui,
+                                 avatarSize, avatarSize, avatarColor, 1.0f);
+                        hud.DrawText(name.substr(0, 28),
+                                     menuMargin + 56.0f * ui, rowY + 9.0f * ui,
+                                     14.0f * ui, glm::vec3(0.94f));
+                        const bool isSelf = playerEntry.value("isSelf", false);
+                        hud.DrawText(isSelf ? "You" : "In this server",
+                                     menuMargin + 56.0f * ui, rowY + 29.0f * ui,
+                                     11.0f * ui, glm::vec3(0.58f));
+                        const float addFriendX =
+                            screenWidth - menuMargin - 132.0f * ui;
+                        const float buttonHeight =
+                            menuPlayerRowHeight - 8.0f * ui;
+                        const bool addHover = !isSelf &&
+                            inside(addFriendX, rowY, 120.0f * ui, buttonHeight);
+                        hud.Rect(addFriendX, rowY, 120.0f * ui, buttonHeight,
+                                 addHover ? glm::vec3(0.27f, 0.29f, 0.32f)
+                                          : glm::vec3(0.14f, 0.15f, 0.17f),
+                                 1.0f);
+                        hud.DrawTextCentered(
+                            isSelf ? "YOU" : "ADD FRIEND",
+                            addFriendX + 60.0f * ui,
+                            rowY + 14.0f * ui, 11.0f * ui,
+                            isSelf ? glm::vec3(0.60f) : glm::vec3(0.90f));
+                    }
+                    if (menuPlayerList.empty())
+                    {
+                        hud.DrawText("No players are currently listed.",
+                                     menuMargin + 12.0f * ui,
+                                     menuPeopleRowsY + 12.0f * ui,
+                                     14.0f * ui, glm::vec3(0.65f));
+                    }
+                }
+                else if (menuTab == 2)
+                {
+                    hud.DrawText("GAME SETTINGS", menuMargin,
+                                 menuSettingsRowY, 14.0f * ui,
+                                 glm::vec3(0.93f));
+                    hud.DrawText("Shift Lock",
+                                 menuMargin, menuSettingsRowY + 28.0f * ui,
+                                 15.0f * ui, glm::vec3(0.94f));
+                    hud.DrawText("Press Shift to toggle mouse lock instead of holding Alt.",
+                                 menuMargin, menuSettingsRowY + 52.0f * ui,
+                                 12.0f * ui, glm::vec3(0.58f));
+                    const bool toggleHover = inside(
+                        menuSettingsToggleX, menuSettingsToggleY,
+                        120.0f * ui, 32.0f * ui);
+                    hud.Rect(menuSettingsToggleX, menuSettingsToggleY,
+                             120.0f * ui, 32.0f * ui,
+                             toggleHover ? glm::vec3(0.22f, 0.24f, 0.27f)
+                                         : rowColor,
+                             1.0f);
+                    hud.DrawTextCentered(
+                        shiftLockEnabled ? "ON" : "OFF",
+                        menuSettingsToggleX + 60.0f * ui,
+                        menuSettingsToggleY + 10.0f * ui,
+                        12.0f * ui, glm::vec3(0.95f));
+                }
+                else if (menuTab == 3)
+                {
+                    hud.DrawText("REPORT A PLAYER", menuMargin,
+                                 menuNavHeight + 42.0f * ui,
+                                 16.0f * ui, glm::vec3(0.93f));
+                    hud.DrawText("Choose People to view players in this server.",
+                                 menuMargin,
+                                 menuNavHeight + 72.0f * ui,
+                                 13.0f * ui, glm::vec3(0.60f));
+                }
+                else if (menuTab == 4)
+                {
+                    hud.DrawText("CONTROLS", menuMargin,
+                                 menuNavHeight + 42.0f * ui,
+                                 16.0f * ui, glm::vec3(0.93f));
+                    hud.DrawText("WASD  Move     SPACE  Jump     SHIFT  Sprint",
+                                 menuMargin,
+                                 menuNavHeight + 76.0f * ui,
+                                 13.0f * ui, glm::vec3(0.72f));
+                    hud.DrawText("ESC  Open or close this menu     /  Open chat",
+                                 menuMargin,
+                                 menuNavHeight + 102.0f * ui,
+                                 13.0f * ui, glm::vec3(0.72f));
+                }
+                else
+                {
+                    hud.DrawText("RECORDING IS NOT AVAILABLE",
+                                 menuMargin,
+                                 menuNavHeight + 42.0f * ui,
+                                 16.0f * ui, glm::vec3(0.80f));
+                }
+
+                if (!pageStatus.empty() && menuTab == 1)
+                {
+                    hud.DrawText(pageStatus.substr(0, 80),
+                                 menuMargin, screenHeight - 22.0f * ui,
+                                 11.0f * ui,
+                                 pageStatusIsError
+                                     ? glm::vec3(0.92f, 0.42f, 0.38f)
+                                     : glm::vec3(0.55f, 0.82f, 0.60f));
+                }
             }
 
             // ---- The two buttons, top left ----
+            if (!menuOpen)
+            {
             const bool menuHover = !cursorCaptured && inside(menuBtnX, btnY, btnSize, btnSize);
             const bool chatHover = !cursorCaptured && inside(chatBtnX, btnY, btnSize, btnSize);
             const glm::vec3 btnIdle(0.07f, 0.08f, 0.10f);
@@ -1842,6 +2428,7 @@ static int RunApp()
                 hud.Rect(bx + 4.0f * ui, by + 3.5f * ui, bw - 8.0f * ui, 2.0f * ui, inner, 1.0f);
                 hud.Rect(bx + 4.0f * ui, by + 7.5f * ui, bw - 8.0f * ui, 2.0f * ui, inner, 1.0f);
                 hud.Rect(bx + 4.0f * ui, by + 11.5f * ui, (bw - 8.0f * ui) * 0.6f, 2.0f * ui, inner, 1.0f);
+            }
             }
 
             // ---- Chat window: full while typing, or briefly after a message arrives ----
@@ -1883,7 +2470,13 @@ static int RunApp()
             }
 
             // Small hint at the bottom left
-            if (cursorCaptured)
+            if (shiftLockEnabled)
+            {
+                hud.DrawText(cursorCaptured ? "SHIFT TO UNLOCK MOUSE" : "SHIFT TO LOCK MOUSE",
+                             12.0f * ui,
+                             screenHeight - 24.0f * ui, 11.0f * ui, glm::vec3(0.75f));
+            }
+            else if (cursorCaptured)
             {
                 hud.DrawText("ESC MENU   / CHAT   HOLD ALT FOR CURSOR", 12.0f * ui,
                              screenHeight - 24.0f * ui, 11.0f * ui, glm::vec3(0.75f));
@@ -2435,10 +3028,32 @@ static int RunApp()
                     const float formX = cardStartX + 24.0f;
                     const float formWidth = contentWidth - 48.0f;
                     const glm::vec3 accent(0.42f, 0.61f, 1.0f);
-                    hud.DrawText("PUBLISH A GAME ROOM", formX, 154.0f, 15.0f, accent);
-                    hud.DrawText("Your game will be listed on the server and open to other players.",
-                                 formX, 170.0f, 13.0f, glm::vec3(0.72f));
+                    auto drawTab = [&](const std::string& label, float x, bool selected)
+                    {
+                        hud.Rect(x, 146.0f, 142.0f, 36.0f,
+                                 selected ? accent * 0.55f : glm::vec3(0.20f, 0.28f, 0.42f),
+                                 1.0f);
+                        hud.DrawTextCentered(label, x + 71.0f, 157.0f, 13.0f,
+                                             glm::vec3(1.0f));
+                    };
+                    drawTab("CREATE", formX, !showMyGames);
+                    drawTab("MY GAMES", formX + 152.0f, showMyGames);
 
+                    auto drawButton = [&](const std::string& label, float x, float y,
+                                          float width, float height, bool destructive = false)
+                    {
+                        const bool hovered = mousePosition.x >= x &&
+                            mousePosition.x <= x + width &&
+                            mousePosition.y >= y && mousePosition.y <= y + height;
+                        const glm::vec3 normal = destructive
+                            ? glm::vec3(0.48f, 0.17f, 0.18f)
+                            : glm::vec3(0.20f, 0.28f, 0.42f);
+                        hud.Rect(x, y, width, height,
+                                 hovered ? normal * 1.2f : normal, 1.0f);
+                        hud.DrawTextCentered(label, x + width * 0.5f,
+                                             y + (height - 13.0f) * 0.35f,
+                                             13.0f, glm::vec3(1.0f));
+                    };
                     auto drawGameInput = [&](const std::string& value,
                                              const std::string& hint,
                                              float y, float height, bool focused)
@@ -2452,14 +3067,69 @@ static int RunApp()
                         hud.DrawText(display, formX + 10.0f, y + 13.0f, 14.0f,
                                      value.empty() ? glm::vec3(0.48f) : glm::vec3(1.0f));
                     };
-                    drawGameInput(gameNameInput, "Game name (required)", 184.0f, 42.0f,
-                                  pageTextField == 4);
-                    drawGameInput(gameDescriptionInput, "Description (optional)", 250.0f,
-                                  100.0f, pageTextField == 5);
-                    hud.Rect(formX, 380.0f, 150.0f, 42.0f,
-                             glm::vec3(0.24f, 0.42f, 0.82f), 1.0f);
-                    hud.DrawTextCentered("PUBLISH", formX + 75.0f, 394.0f, 15.0f,
+
+                    if (showMyGames)
+                    {
+                        hud.DrawText("YOUR PUBLISHED GAMES", formX, 192.0f, 15.0f, accent);
+                        size_t ownedIndex = 0;
+                        for (const KlyroGame& game : api.Games())
+                        {
+                            if (game.ownerId != api.CurrentUser().id)
+                                continue;
+                            if (ownedIndex >= 5)
+                                break;
+                            const float rowY = 204.0f + static_cast<float>(ownedIndex) * 46.0f;
+                            std::string label = game.name + "  -  " + game.genre;
+                            if (label.size() > 42)
+                                label = label.substr(0, 39) + "...";
+                            hud.DrawText(label, formX, rowY + 10.0f, 14.0f,
                                          glm::vec3(1.0f));
+                            if (pendingDeleteGameId == game.id)
+                            {
+                                drawButton("CONFIRM", formX + formWidth - 210.0f,
+                                           rowY, 96.0f, 36.0f, true);
+                                drawButton("CANCEL", formX + formWidth - 106.0f,
+                                           rowY, 96.0f, 36.0f);
+                            }
+                            else
+                            {
+                                drawButton("DELETE", formX + formWidth - 106.0f,
+                                           rowY, 96.0f, 36.0f, true);
+                            }
+                            ++ownedIndex;
+                        }
+                        if (ownedIndex == 0 && gameCatalogError.empty())
+                            hud.DrawText("You have not published any games yet.",
+                                         formX, 220.0f, 14.0f, glm::vec3(0.68f));
+                    }
+                    else if (customGameEditor)
+                    {
+                        hud.DrawText("MAKE YOUR OWN GAME", formX, 192.0f, 15.0f, accent);
+                        drawGameInput(gameNameInput, "Game name (required)", 214.0f,
+                                      42.0f, pageTextField == 4);
+                        drawGameInput(gameDescriptionInput, "Description (optional)", 274.0f,
+                                      76.0f, pageTextField == 5);
+                        drawButton("BACK", formX, 380.0f, 92.0f, 42.0f);
+                        drawButton("PUBLISH", formX + 110.0f, 380.0f, 150.0f, 42.0f);
+                    }
+                    else
+                    {
+                        hud.DrawText("Choose how to start your game:",
+                                     formX, 192.0f, 15.0f, accent);
+                        drawButton("MAKE YOUR OWN GAME", formX, 210.0f,
+                                   std::min(formWidth, 520.0f), 48.0f);
+                        drawButton("PLATFORMER  -  JUMP BETWEEN PLATFORMS",
+                                   formX, 270.0f, std::min(formWidth, 520.0f), 48.0f);
+                        drawButton("BLOCK SANDBOX  -  BUILD AND EXPLORE",
+                                   formX, 330.0f, std::min(formWidth, 520.0f), 48.0f);
+                    }
+                    if (!pageStatus.empty())
+                    {
+                        hud.DrawText(pageStatus, formX, 444.0f, 12.0f,
+                                     pageStatusIsError
+                                         ? glm::vec3(1.0f, 0.48f, 0.42f)
+                                         : glm::vec3(0.50f, 0.85f, 0.60f));
+                    }
                 }
                 else
                 {
