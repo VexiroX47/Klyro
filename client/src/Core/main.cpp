@@ -2905,6 +2905,17 @@ static int RunApp()
                                  glm::vec3(0.88f, 0.70f, 0.55f));
                         hud.Rect(avatarX + 58.0f, avatarY + 62.0f, 98.0f, 102.0f,
                                  shirtColor);
+                        const glm::vec3 skinColor(0.94f, 0.68f, 0.43f);
+                        hud.Rect(avatarX + 35.0f, avatarY + 68.0f, 23.0f, 86.0f,
+                                 skinColor);
+                        hud.Rect(avatarX + 156.0f, avatarY + 68.0f, 23.0f, 86.0f,
+                                 skinColor);
+                        hud.Rect(avatarX + 92.0f, avatarY + 20.0f, 6.0f, 7.0f,
+                                 glm::vec3(0.035f));
+                        hud.Rect(avatarX + 116.0f, avatarY + 20.0f, 6.0f, 7.0f,
+                                 glm::vec3(0.035f));
+                        hud.Rect(avatarX + 101.0f, avatarY + 40.0f, 14.0f, 4.0f,
+                                 glm::vec3(0.035f));
                         hud.Rect(avatarX + 63.0f, avatarY + 164.0f, 38.0f, 66.0f,
                                  glm::vec3(0.20f, 0.25f, 0.36f));
                         hud.Rect(avatarX + 113.0f, avatarY + 164.0f, 38.0f, 66.0f,

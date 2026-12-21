@@ -89,7 +89,9 @@ public:
 private:
     ApiResult Request(const char* method, const std::string& path,
                       const nlohmann::json& body = nlohmann::json::object(),
-                      bool authenticated = false);
+                      bool authenticated = false,
+                      int connectionTimeoutMs = 3000,
+                      int readTimeoutMs = 5000);
     void ParseUser(const nlohmann::json& data);
 
     std::string m_Host;
