@@ -204,7 +204,7 @@ Apply pending migrations to existing databases before deploying releases that ad
 The desktop client defaults to the deployed Worker. Set `KLYRO_API_URL` before launch to override the API endpoint:
 
 ```powershell
-$env:KLYRO_API_URL="https://your-worker.example.workers.dev"
+$env:KLYRO_API_URL="https://klyro.lineddots.workers.dev"
 .\klyro-client.exe
 ```
 
