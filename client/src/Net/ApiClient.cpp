@@ -53,7 +53,8 @@ ApiClient::ApiClient(std::string host, int port)
 }
 
 ApiResult ApiClient::Request(const char* method, const std::string& path,
-                             const nlohmann::json& body, bool authenticated)
+                             const nlohmann::json& body, bool authenticated,
+                             int connectionTimeoutMs, int readTimeoutMs)
 {
     httplib::Headers headers;
     headers.emplace("Content-Type", "application/json");
@@ -64,8 +65,10 @@ ApiResult ApiClient::Request(const char* method, const std::string& path,
     httplib::Result result;
     if (m_SSL) {
         httplib::SSLClient http(m_Host, m_Port);
-        http.set_connection_timeout(3);
-        http.set_read_timeout(5);
+        http.set_connection_timeout(connectionTimeoutMs / 1000,
+                                    (connectionTimeoutMs % 1000) * 1000);
+        http.set_read_timeout(readTimeoutMs / 1000,
+                              (readTimeoutMs % 1000) * 1000);
         if (std::string(method) == "GET")
             result = http.Get(path, headers);
         else if (std::string(method) == "POST")
@@ -78,8 +81,10 @@ ApiResult ApiClient::Request(const char* method, const std::string& path,
             return {false, 0, "Unsupported request", nlohmann::json::object()};
     } else {
         httplib::Client http(m_Host, m_Port);
-        http.set_connection_timeout(3);
-        http.set_read_timeout(5);
+        http.set_connection_timeout(connectionTimeoutMs / 1000,
+                                    (connectionTimeoutMs % 1000) * 1000);
+        http.set_read_timeout(readTimeoutMs / 1000,
+                              (readTimeoutMs % 1000) * 1000);
         if (std::string(method) == "GET")
             result = http.Get(path, headers);
         else if (std::string(method) == "POST")
@@ -200,18 +205,20 @@ ApiResult ApiClient::VisitGame(long long gameId)
 
 ApiResult ApiClient::JoinGame(long long gameId)
 {
-    return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/join", {}, true);
+    return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/join",
+                   {}, true, 1500, 2000);
 }
 
 ApiResult ApiClient::SyncGame(long long gameId, float x, float y, float z, float yaw)
 {
     return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/sync",
-                   {{"x", x}, {"y", y}, {"z", z}, {"yaw", yaw}}, true);
+                   {{"x", x}, {"y", y}, {"z", z}, {"yaw", yaw}}, true, 1000, 1000);
 }
 
 ApiResult ApiClient::LeaveGame(long long gameId)
 {
-    return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/leave", {}, true);
+    return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/leave",
+                   {}, true, 1000, 1000);
 }
 
 ApiResult ApiClient::FetchInventory()
@@ -294,7 +301,7 @@ ApiResult ApiClient::ReportAntiCheatEvent(const std::string& eventType, const st
     nlohmann::json payload = {{"eventType", eventType}, {"details", details}};
     if (gameId > 0)
         payload["gameId"] = gameId;
-    return Request("POST", "/api/v1/anticheat/events", payload, true);
+    return Request("POST", "/api/v1/anticheat/events", payload, true, 1500, 2000);
 }
 
 ApiResult ApiClient::ReportAntiCheatDevice(const std::string& hardwareId)
@@ -305,7 +312,7 @@ ApiResult ApiClient::ReportAntiCheatDevice(const std::string& hardwareId)
                 nlohmann::json::object()};
     }
     return Request("POST", "/api/v1/anticheat/device-id",
-                   {{"hardwareId", hardwareId}}, true);
+                   {{"hardwareId", hardwareId}}, true, 1500, 2000);
 }
 
 ApiResult ApiClient::FetchModerationActions()
