@@ -52,6 +52,8 @@ void Player::Update(const PlayerInput& input, float deltaTime, const std::vector
     MoveAxis(2, velocity.z * deltaTime, colliders);
     MoveAxis(1, velocity.y * deltaTime, colliders);
 
+    PushOutOfRotated(colliders);
+
     // the flat ground at height 0
     if (position.y <= 0.0f)
     {
@@ -84,7 +86,7 @@ void Player::MoveAxis(int axis, float amount, const std::vector<Box>& colliders)
 
     for (const Box& box : colliders)
     {
-        if (!Overlaps(GetBox(), box))
+        if (box.rotation != glm::vec3(0.0f) || !Overlaps(GetBox(), box))
         {
             continue;
         }
@@ -104,5 +106,69 @@ void Player::MoveAxis(int axis, float amount, const std::vector<Box>& colliders)
             }
         }
         velocity[axis] = 0.0f;
+    }
+}
+
+
+// Rotated boxes: test the player against the box's real faces and edges
+// (separating axis test), then push out by the smallest overlap.
+void Player::PushOutOfRotated(const std::vector<Box>& colliders)
+{
+    for (const Box& box : colliders)
+    {
+        if (box.rotation == glm::vec3(0.0f))
+            continue;
+
+        const glm::mat3 axes = BoxAxes(box);
+        const glm::vec3 half = (box.max - box.min) * 0.5f;
+        const glm::vec3 mine(radius, height * 0.5f, radius);
+        const glm::vec3 between =
+            position + glm::vec3(0.0f, mine.y, 0.0f) - (box.min + box.max) * 0.5f;
+
+        float depth = 1e9f;
+        glm::vec3 normal(0.0f);
+        auto touching = [&](glm::vec3 axis)
+        {
+            if (glm::dot(axis, axis) < 1e-6f)
+                return true;
+            axis = glm::normalize(axis);
+            float reach = glm::dot(mine, glm::abs(axis));
+            for (int i = 0; i < 3; ++i)
+                reach += half[i] * std::abs(glm::dot(axis, axes[i]));
+            const float distance = glm::dot(between, axis);
+            const float overlap = reach - std::abs(distance);
+            if (overlap < depth)
+            {
+                depth = overlap;
+                normal = distance < 0.0f ? -axis : axis;
+            }
+            return overlap > 0.0f;
+        };
+
+        bool hit = true;
+        for (int i = 0; i < 3 && hit; ++i)
+        {
+            glm::vec3 world(0.0f);
+            world[i] = 1.0f;
+            hit = touching(world) && touching(axes[i]);
+            for (int j = 0; j < 3 && hit; ++j)
+                hit = touching(glm::cross(world, axes[j]));
+        }
+        if (!hit)
+            continue;
+
+        if (normal.y > 0.7f)
+        {
+            // flat enough to stand on: lift straight up so we don't slide
+            position.y += depth / normal.y;
+            velocity.y = std::max(velocity.y, 0.0f);
+            onGround = true;
+        }
+        else
+        {
+            position += normal * depth;
+            if (normal.y < -0.7f)
+                velocity.y = std::min(velocity.y, 0.0f);
+        }
     }
 }
