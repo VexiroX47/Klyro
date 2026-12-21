@@ -2,13 +2,24 @@
 
 #include <vector>
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include "Rendering/Camera.h"
 
 struct Box
 {
     glm::vec3 min;
     glm::vec3 max;
+    glm::vec3 rotation{0.0f}; // degrees, turned around the box's centre
 };
+
+inline glm::mat3 BoxAxes(const Box& box)
+{
+    glm::mat4 m(1.0f);
+    m = glm::rotate(m, glm::radians(box.rotation.x), glm::vec3(1, 0, 0));
+    m = glm::rotate(m, glm::radians(box.rotation.y), glm::vec3(0, 1, 0));
+    m = glm::rotate(m, glm::radians(box.rotation.z), glm::vec3(0, 0, 1));
+    return glm::mat3(m);
+}
 
 struct PlayerInput
 {
@@ -38,5 +49,6 @@ public:
 
 private:
     Box GetBox() const;
+    void PushOutOfRotated(const std::vector<Box>& colliders);
     void MoveAxis(int axis, float amount, const std::vector<Box>& colliders);
 };
