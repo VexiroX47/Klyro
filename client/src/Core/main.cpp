@@ -44,6 +44,7 @@
 #include "Core/UltimateAntiCheatRuntime.h"
 #include "Studio/StudioProject.h"
 #include "Studio/KlyroScript.h"
+#include "Studio/StudioEditor.h"
 
 // A mark left on a surface where a bullet hit
 struct Impact
@@ -405,6 +406,7 @@ static int RunApp()
     int studioExplorerScroll = 0;
     int studioScriptScroll = 0;
     bool studioDraggingPart = false;
+    StudioEditor studioEditor;
     std::string studioScriptOutput;
     long long selectedMessageFriend = 0;
     bool marketplaceSelected = false;
@@ -993,6 +995,91 @@ static int RunApp()
         if (!mouseDown)
         {
             fireSuppress = false;
+        }
+
+        // --- Full-screen Studio: replaces the old Studio page ---
+        if (homeScreen && activePage == 10 && !gameLaunchPending)
+        {
+            auto drawScene = [&](const Camera& cam)
+            {
+                const glm::mat4 view = cam.GetView();
+                const glm::mat4 projection = cam.GetProjection(window.GetAspect());
+                glViewport(0, 0, screenWidth, screenHeight);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                sky.Draw(view, projection, sunDirection, static_cast<float>(now));
+                shader.Bind();
+                shader.SetMat4("view", view);
+                shader.SetMat4("projection", projection);
+                shader.SetVec3("viewPos", cam.position);
+                shader.SetVec3("lightDir", sunDirection);
+                shader.SetVec3("sunColor", sky.sunColor);
+                shader.SetVec3("skyColor", ambientSky);
+                shader.SetVec3("groundColor", groundBounce);
+                shader.SetVec3("fogColor", sky.horizonColor);
+                shader.SetFloat("fogDensity", fogDensity);
+                shader.SetFloat("fill", 0.0f);
+                glm::mat4 noShadow(0.0f);
+                noShadow[3] = glm::vec4(0.0f, 0.0f, 2.0f, 1.0f);
+                shader.SetMat4("lightSpaceMatrix", noShadow);
+                shader.SetInt("shadowMap", 3);
+                sunShadow.BindTexture(3);
+                groundMaterial.Apply(shader);
+                shader.SetMat4("model", glm::mat4(1.0f));
+                ground->Draw();
+                for (const StudioPart& part : studioProject.parts)
+                {
+                    Material material;
+                    material.color = part.color;
+                    material.specStrength = 0.03f;
+                    material.Apply(shader);
+                    shader.SetMat4("model", BlockMatrix(
+                        {part.position - glm::vec3(0.0f, part.size.y * 0.5f, 0.0f),
+                         part.size, part.color, part.rotation}));
+                    cube->Draw();
+                }
+            };
+            using Action = StudioEditor::Action;
+            const Action action = studioEditor.Frame(window, hud, studioProject, pageStatus,
+                deltaTime, scrollDelta, mouseDelta, mousePressed, drawScene);
+            std::string error;
+            if (action == Action::Save || action == Action::SaveAndExit)
+            {
+                const bool ok = SaveStudioProjectLocally(studioProject, error);
+                pageStatus = ok ? "Project saved in Documents/KlyroStudio" : error;
+                pageStatusIsError = !ok;
+                if (ok) studioEditor.MarkSaved(studioProject);
+                if (ok && action == Action::SaveAndExit) { studioEditor.active = false; activePage = 0; }
+            }
+            else if (action == Action::Exit) { studioEditor.active = false; activePage = 0; }
+            else if (action == Action::Load)
+            {
+                StudioProject loaded;
+                if (LoadStudioProjectLocally(studioProject.name, loaded, error))
+                {
+                    loaded.publishedGameId = studioProject.publishedGameId;
+                    studioProject = std::move(loaded);
+                    studioEditor.selected = -1;
+                    studioEditor.MarkSaved(studioProject);
+                    pageStatus = "Project loaded";
+                }
+                else pageStatus = error;
+            }
+            else if (action == Action::Publish) publishStudioProject();
+            else if (action == Action::PlayTest)
+            {
+                StudioProject testProject = studioProject;
+                const KlyroScriptResult result = RunKlyroScript(testProject);
+                if (result.ok)
+                {
+                    activeGameId = 0;
+                    activeGameGenre = "Studio";
+                    enterGame(buildStudioWorld(testProject));
+                    character.SetShirtColor(AvatarColor(api.CurrentUser().avatarColor));
+                }
+                else pageStatus = "KlyroScript error: " + result.error;
+            }
+            window.SwapBuffers();
+            continue;
         }
 
         // --- In-game UI layout (everything scales with the window height) ---
