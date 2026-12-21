@@ -7,6 +7,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - User registration and secure token-based login
 - User profiles and admin roles
 - Game creation, discovery, visits, and server assignment
+- Shared server-backed game rooms with live multiplayer avatar presence
 - Asset moderation, inventory, purchasing, and balances
 - Friend requests and friendships
 - Groups and membership
@@ -80,7 +81,7 @@ The client loads assets from `client/assets`. Create that directory and add the 
 | Health/docs | `GET /health`, `GET /api/v1` |
 | Authentication | `POST /api/v1/auth/signup`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/logout-all`, `POST /api/v1/auth/change-password` |
 | Users | `GET /api/v1/users`, `GET/PATCH /api/v1/users/:id`, `GET /api/v1/users/me` |
-| Games | `GET/POST /api/v1/games`, `GET/DELETE /api/v1/games/:id`, `POST /api/v1/games/:id/visit` |
+| Games | `GET/POST /api/v1/games`, `GET/DELETE /api/v1/games/:id`, `POST /api/v1/games/:id/visit`, `POST /api/v1/games/:id/join`, `POST /api/v1/games/:id/sync`, `POST /api/v1/games/:id/leave` |
 | Assets | `GET/POST /api/v1/assets`, `POST /api/v1/assets/:id/upload`, `POST /api/v1/assets/:id/purchase`, `GET /assets/:key` |
 | Friends | `GET /api/v1/friends`, `GET /api/v1/friends/requests`, `POST /api/v1/friends/:id`, `POST /api/v1/friends/:id/accept` |
 | Groups | `GET/POST /api/v1/groups`, `POST /api/v1/groups/:id/join` |
@@ -96,9 +97,11 @@ chat restrictions, game-visit restrictions, or bans. Sanctions can be permanent 
 `durationHours` (1-8760). Active bans revoke sessions and prevent login; chat/game restrictions
 are enforced by their corresponding API endpoints.
 
-The current desktop game simulates movement locally and has no authoritative multiplayer
-simulation. These endpoints therefore provide moderation workflows, not server-verified
-movement-cheat detection. The Windows client submits only generic UAC detection codes;
+Game listings and shared room membership/player presence are stored on the configured
+server. Desktop clients exchange position and avatar updates through the room API; the
+client still simulates movement and collision, so this is not an authoritative simulation
+and does not provide server-verified movement-cheat detection. The Windows client submits
+only generic UAC detection codes;
 process names, PIDs, addresses, and evidence strings are not sent. The UAC TCP service,
 runtime downloads, kernel driver, and administrator requirement remain disabled.
 
@@ -115,6 +118,10 @@ remain in effect until the client exits because the upstream changes cannot be s
 reversed; detection monitoring also remains active until exit. The upstream TLS
 callback's thread-start patch remains disabled because it runs before game launch and
 relies on an undocumented Windows stack offset.
+
+From `server/worker`, apply the Cloudflare Worker migration with `npm run d1:migrate`
+before deploying the new room endpoints. The local C++ backend creates its room-presence
+table automatically.
 
 The local C++ backend and Cloudflare Worker expose the same API routes and JSON contracts.
 Their session table and new password hashes are compatible; the local backend migrates its

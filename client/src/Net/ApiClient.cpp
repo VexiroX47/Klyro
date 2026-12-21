@@ -188,6 +188,22 @@ ApiResult ApiClient::VisitGame(long long gameId)
     return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/visit", {}, true);
 }
 
+ApiResult ApiClient::JoinGame(long long gameId)
+{
+    return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/join", {}, true);
+}
+
+ApiResult ApiClient::SyncGame(long long gameId, float x, float y, float z, float yaw)
+{
+    return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/sync",
+                   {{"x", x}, {"y", y}, {"z", z}, {"yaw", yaw}}, true);
+}
+
+ApiResult ApiClient::LeaveGame(long long gameId)
+{
+    return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/leave", {}, true);
+}
+
 ApiResult ApiClient::FetchInventory()
 {
     return Request("GET", "/api/v1/inventory", {}, true);

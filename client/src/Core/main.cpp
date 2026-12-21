@@ -4,11 +4,14 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <exception>
+#include <map>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -40,15 +43,6 @@
 #include "Core/AuthSessionStore.h"
 #include "Core/UltimateAntiCheatRuntime.h"
 
-struct CubeDef
-{
-    glm::vec3 position;   // centre of the cube's BOTTOM face
-    float size;
-    glm::vec3 color;
-    float specStrength;
-    float shininess;
-};
-
 // A mark left on a surface where a bullet hit
 struct Impact
 {
@@ -57,11 +51,25 @@ struct Impact
     float age = 0.0f;
 };
 
-// Where a cube sits in the world (used for both the shadow pass and the normal pass)
-static glm::mat4 CubeMatrix(const CubeDef& c)
+struct RemoteAvatar
 {
-    glm::mat4 matrix = glm::translate(glm::mat4(1.0f), c.position + glm::vec3(0.0f, c.size * 0.5f, 0.0f));
-    return glm::scale(matrix, glm::vec3(c.size));
+    Character character;
+    glm::vec3 position{0.0f};
+    glm::vec3 targetPosition{0.0f};
+    glm::vec3 velocity{0.0f};
+    float yaw = 0.0f;
+    std::chrono::steady_clock::time_point lastUpdate{};
+};
+
+static glm::vec3 AvatarColor(const std::string& color)
+{
+    if (color == "purple")
+        return {0.58f, 0.30f, 0.82f};
+    if (color == "green")
+        return {0.24f, 0.68f, 0.36f};
+    if (color == "red")
+        return {0.82f, 0.25f, 0.24f};
+    return {0.12f, 0.38f, 0.88f};
 }
 
 static std::string ResolveAssetDir()
@@ -168,54 +176,7 @@ static int RunApp()
         }
     }
 
-    // --- The cubes: one list used for drawing, shadows AND collision ---
-    const std::vector<CubeDef> cubes = {
-        { { 0.0f, 0.0f,  0.0f}, 2.0f, {0.85f, 0.15f, 0.15f}, 0.10f, 16.0f },  // matte red
-        { { 5.0f, 0.0f, -3.0f}, 3.0f, {0.20f, 0.35f, 0.85f}, 0.80f, 48.0f },  // glossy blue
-        { {-6.0f, 0.0f, -2.0f}, 4.0f, {0.90f, 0.90f, 0.90f}, 0.05f,  8.0f },  // chalk white
-        { { 0.0f, 2.0f,  0.0f}, 1.0f, {0.95f, 0.75f, 0.10f}, 0.60f, 32.0f },  // gold, stacked on the red cube
-        { { 0.0f, 0.0f, -14.0f}, 6.0f, {0.35f, 0.35f, 0.40f}, 0.30f, 24.0f }, // far grey block
-        { { 8.0f, 0.0f,  6.0f}, 0.7f, {0.90f, 0.55f, 0.20f}, 0.10f, 16.0f },  // step 1
-        { { 9.2f, 0.0f,  6.0f}, 1.4f, {0.90f, 0.40f, 0.20f}, 0.10f, 16.0f },  // step 2
-    };
-
-    // Everything the player can bump into (and shoot)
     std::vector<Box> colliders;
-    for (const CubeDef& c : cubes)
-    {
-        float half = c.size * 0.5f;
-        colliders.push_back({
-            { c.position.x - half, c.position.y,          c.position.z - half },
-            { c.position.x + half, c.position.y + c.size, c.position.z + half } });
-    }
-
-    // --- A model from Assets\Models (optional) ---
-    const std::string modelFile = "model.glb";             // file name inside Assets\Models
-    const glm::vec3 modelPosition(-12.0f, 0.0f, -4.0f);    // where it stands
-    const float modelTargetHeight = 4.0f;                  // how tall it is in the world
-
-    auto model = Model::Load(assetDir + "/Models/" + modelFile);
-    glm::mat4 modelTransform(1.0f);
-    if (model)
-    {
-        glm::vec3 minPoint = model->GetMin();
-        glm::vec3 maxPoint = model->GetMax();
-        float height = std::max(maxPoint.y - minPoint.y, 0.0001f);
-        float scale = modelTargetHeight / height;
-
-        modelTransform = glm::translate(glm::mat4(1.0f), modelPosition);
-        modelTransform = glm::scale(modelTransform, glm::vec3(scale));
-        modelTransform = glm::translate(modelTransform, glm::vec3(
-            -(minPoint.x + maxPoint.x) * 0.5f,
-            -minPoint.y,
-            -(minPoint.z + maxPoint.z) * 0.5f));
-
-        // A simple solid box around the model so you can't walk through it
-        float halfW = (maxPoint.x - minPoint.x) * scale * 0.5f;
-        float halfD = (maxPoint.z - minPoint.z) * scale * 0.5f;
-        colliders.push_back({ {modelPosition.x - halfW, 0.0f, modelPosition.z - halfD},
-                              {modelPosition.x + halfW, modelTargetHeight, modelPosition.z + halfD} });
-    }
 
     // The gun and the hands holding it (Assets\Models\gun.glb)
     ViewModel viewModel(assetDir, "gun.glb");
@@ -355,6 +316,119 @@ static int RunApp()
     bool gameLaunchComplete = false;
     bool gameLaunchSucceeded = false;
     std::string gameLaunchError;
+    nlohmann::json gameLaunchResponse = nlohmann::json::object();
+    long long gameLaunchGameId = 0;
+    std::thread multiplayerThread;
+    std::atomic<bool> multiplayerStop{true};
+    std::mutex multiplayerMutex;
+    glm::vec3 multiplayerPosition{0.0f};
+    float multiplayerYaw = 0.0f;
+    nlohmann::json multiplayerSnapshot = nlohmann::json::array();
+    std::string multiplayerError;
+    long long activeGameId = 0;
+    std::map<long long, RemoteAvatar> remoteAvatars;
+
+    auto stopMultiplayer = [&]()
+    {
+        const long long gameId = activeGameId;
+        if (multiplayerThread.joinable())
+        {
+            multiplayerStop.store(true);
+            multiplayerThread.join();
+        }
+        else if (gameId > 0)
+        {
+            const ApiResult leaveResult = api.LeaveGame(gameId);
+            if (!leaveResult.ok)
+            {
+                std::lock_guard<std::mutex> lock(multiplayerMutex);
+                if (multiplayerError.empty())
+                    multiplayerError = leaveResult.message;
+            }
+        }
+        activeGameId = 0;
+        remoteAvatars.clear();
+        std::string error;
+        {
+            std::lock_guard<std::mutex> lock(multiplayerMutex);
+            multiplayerSnapshot = nlohmann::json::array();
+            error = std::move(multiplayerError);
+            multiplayerError.clear();
+        }
+        if (!error.empty())
+        {
+            pageStatus = "Multiplayer: " + error;
+            pageStatusIsError = true;
+        }
+    };
+
+    auto startMultiplayer = [&](long long gameId)
+    {
+        multiplayerStop.store(false);
+        try
+        {
+            multiplayerThread = std::thread([&, gameId]()
+            {
+                bool connectionErrorReported = false;
+                while (!multiplayerStop.load())
+                {
+                    glm::vec3 position;
+                    float yaw = 0.0f;
+                    {
+                        std::lock_guard<std::mutex> lock(multiplayerMutex);
+                        position = multiplayerPosition;
+                        yaw = multiplayerYaw;
+                    }
+                    const ApiResult result = api.SyncGame(
+                        gameId, position.x, position.y, position.z, yaw);
+                    if (!result.ok || !result.data.is_object() ||
+                        !result.data.contains("players") ||
+                        !result.data["players"].is_array())
+                    {
+                        {
+                            std::lock_guard<std::mutex> lock(multiplayerMutex);
+                            if (!connectionErrorReported)
+                                multiplayerError = result.ok
+                                    ? "The server returned invalid player data"
+                                    : result.message;
+                            multiplayerSnapshot = nlohmann::json::array();
+                        }
+                        connectionErrorReported = true;
+                        for (int i = 0; i < 10 && !multiplayerStop.load(); ++i)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        continue;
+                    }
+                    connectionErrorReported = false;
+                    {
+                        std::lock_guard<std::mutex> lock(multiplayerMutex);
+                        multiplayerSnapshot = result.data["players"];
+                    }
+                    for (int i = 0; i < 5 && !multiplayerStop.load(); ++i)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+
+                const ApiResult leaveResult = api.LeaveGame(gameId);
+                if (!leaveResult.ok)
+                {
+                    std::lock_guard<std::mutex> lock(multiplayerMutex);
+                    if (multiplayerError.empty())
+                        multiplayerError = leaveResult.message;
+                }
+            });
+        }
+        catch (const std::system_error& failure)
+        {
+            multiplayerStop.store(true);
+            const ApiResult leaveResult = api.LeaveGame(gameId);
+            pageStatus = std::string("Could not start multiplayer sync: ") + failure.what();
+            if (!leaveResult.ok)
+                pageStatus += "; could not leave game server: " + leaveResult.message;
+            pageStatusIsError = true;
+            activeGameId = 0;
+            return false;
+        }
+        return true;
+    };
 
     auto enterGame = [&]()
     {
@@ -373,6 +447,12 @@ static int RunApp()
     {
         if (gameLaunchPending)
             return false;
+        if (gameId <= 0)
+        {
+            pageStatus = "Select a game hosted on the server";
+            pageStatusIsError = true;
+            return false;
+        }
 
         gameLaunchPending = true;
         pageStatus = "Starting game...";
@@ -383,14 +463,24 @@ static int RunApp()
             {
                 bool succeeded = false;
                 std::string error;
+                nlohmann::json joinResponse = nlohmann::json::object();
+                bool joined = false;
                 try
                 {
-                    if (gameId > 0)
+                    const ApiResult joinResult = api.JoinGame(gameId);
+                    joined = joinResult.ok;
+                    if (!joinResult.ok)
                     {
-                        const ApiResult visitResult = api.VisitGame(gameId);
-                        if (!visitResult.ok)
-                            error = visitResult.message;
+                        error = joinResult.message;
                     }
+                    else if (!joinResult.data.is_object() ||
+                             !joinResult.data.contains("players") ||
+                             !joinResult.data["players"].is_array())
+                    {
+                        error = "The server returned invalid game room data";
+                    }
+                    else
+                        joinResponse = joinResult.data;
                     if (error.empty() &&
                         !antiCheat.Start(gameId, includeDeviceIdentifier, error))
                         error = "Anti-cheat could not start: " + error;
@@ -400,10 +490,18 @@ static int RunApp()
                 {
                     error = std::string("Could not start the game: ") + failure.what();
                 }
+                if (!error.empty() && joined)
+                {
+                    const ApiResult leaveResult = api.LeaveGame(gameId);
+                    if (!leaveResult.ok)
+                        error += "; could not leave game server: " + leaveResult.message;
+                }
 
                 std::lock_guard<std::mutex> lock(gameLaunchMutex);
                 gameLaunchSucceeded = succeeded;
                 gameLaunchError = std::move(error);
+                gameLaunchResponse = std::move(joinResponse);
+                gameLaunchGameId = gameId;
                 gameLaunchComplete = true;
             });
         }
@@ -496,6 +594,8 @@ static int RunApp()
         bool launchComplete = false;
         bool launchSucceeded = false;
         std::string launchError;
+        nlohmann::json launchResponse = nlohmann::json::object();
+        long long launchGameId = 0;
         {
             std::lock_guard<std::mutex> lock(gameLaunchMutex);
             if (gameLaunchComplete)
@@ -503,6 +603,8 @@ static int RunApp()
                 launchComplete = true;
                 launchSucceeded = gameLaunchSucceeded;
                 launchError = std::move(gameLaunchError);
+                launchResponse = std::move(gameLaunchResponse);
+                launchGameId = gameLaunchGameId;
                 gameLaunchComplete = false;
             }
         }
@@ -512,7 +614,20 @@ static int RunApp()
                 gameLaunchThread.join();
             gameLaunchPending = false;
             if (launchSucceeded)
+            {
+                activeGameId = launchGameId;
                 enterGame();
+                character.SetShirtColor(AvatarColor(api.CurrentUser().avatarColor));
+                {
+                    std::lock_guard<std::mutex> lock(multiplayerMutex);
+                    multiplayerPosition = player.position;
+                    multiplayerYaw = 0.0f;
+                    multiplayerSnapshot = launchResponse["players"];
+                    multiplayerError.clear();
+                }
+                if (!startMultiplayer(activeGameId))
+                    homeScreen = true;
+            }
             else
             {
                 pageStatus = launchError;
@@ -681,6 +796,7 @@ static int RunApp()
                 }
                 else if (inside(pauseBtnX, leaveBtnY, pauseBtnW, pauseBtnH))
                 {
+                    stopMultiplayer();
                     menuOpen = false;
                     chatOpen = false;
                     homeScreen = true;
@@ -815,6 +931,102 @@ static int RunApp()
             fireWasDown = fireHeld;
         }
 
+        if (!homeScreen && activeGameId > 0)
+        {
+            const glm::vec3 forward = player.camera.Forward();
+            {
+                std::lock_guard<std::mutex> lock(multiplayerMutex);
+                multiplayerPosition = player.position;
+                multiplayerYaw = std::atan2(-forward.x, -forward.z);
+            }
+
+            nlohmann::json snapshot;
+            {
+                std::lock_guard<std::mutex> lock(multiplayerMutex);
+                snapshot = multiplayerSnapshot;
+            }
+            const auto updateTime = std::chrono::steady_clock::now();
+            std::vector<long long> activeRemoteIds;
+            for (const nlohmann::json& entry : snapshot)
+            {
+                if (!entry.is_object() || !entry.contains("userId") ||
+                    !entry["userId"].is_number_integer() ||
+                    !entry.contains("x") || !entry["x"].is_number() ||
+                    !entry.contains("y") || !entry["y"].is_number() ||
+                    !entry.contains("z") || !entry["z"].is_number() ||
+                    !entry.contains("yaw") || !entry["yaw"].is_number())
+                    continue;
+
+                const long long userId = entry["userId"].get<long long>();
+                if (userId == api.CurrentUser().id)
+                    continue;
+                const glm::vec3 nextPosition(
+                    entry["x"].get<float>(), entry["y"].get<float>(),
+                    entry["z"].get<float>());
+                auto [avatarIt, inserted] = remoteAvatars.try_emplace(userId);
+                RemoteAvatar& avatar = avatarIt->second;
+                if (inserted)
+                {
+                    avatar.position = nextPosition;
+                    avatar.targetPosition = nextPosition;
+                    avatar.lastUpdate = updateTime;
+                    avatar.character.SetShirtColor(AvatarColor(
+                        entry.value("avatarColor", std::string("blue"))));
+                }
+                else if (glm::length(nextPosition - avatar.targetPosition) > 0.01f)
+                {
+                    const float elapsed = std::max(
+                        std::chrono::duration<float>(updateTime - avatar.lastUpdate).count(),
+                        0.1f);
+                    avatar.velocity = (nextPosition - avatar.targetPosition) / elapsed;
+                    const float speed = glm::length(avatar.velocity);
+                    if (speed > 20.0f)
+                        avatar.velocity *= 20.0f / speed;
+                    avatar.targetPosition = nextPosition;
+                    avatar.lastUpdate = updateTime;
+                }
+                avatar.yaw = entry["yaw"].get<float>();
+                avatar.position += (avatar.targetPosition - avatar.position) *
+                    std::clamp(deltaTime * 12.0f, 0.0f, 1.0f);
+                avatar.velocity *= std::exp(-4.0f * std::max(deltaTime, 0.0f));
+                avatar.character.Update(avatar.velocity, deltaTime,
+                                        avatar.position.y <= 0.01f);
+                avatar.character.SetFacingYaw(avatar.yaw);
+                activeRemoteIds.push_back(userId);
+            }
+            for (auto avatarIt = remoteAvatars.begin(); avatarIt != remoteAvatars.end();)
+            {
+                if (std::find(activeRemoteIds.begin(), activeRemoteIds.end(),
+                              avatarIt->first) == activeRemoteIds.end())
+                    avatarIt = remoteAvatars.erase(avatarIt);
+                else
+                    ++avatarIt;
+            }
+        }
+
+        std::string multiplayerNotice;
+        {
+            std::lock_guard<std::mutex> lock(multiplayerMutex);
+            multiplayerNotice = std::move(multiplayerError);
+            multiplayerError.clear();
+        }
+        if (!multiplayerNotice.empty())
+        {
+            const std::string message = "Multiplayer: " + multiplayerNotice;
+            if (homeScreen)
+            {
+                pageStatus = message;
+                pageStatusIsError = true;
+            }
+            else
+            {
+                chatLog.push_back(message);
+                if (chatLog.size() > 100)
+                    chatLog.erase(chatLog.begin());
+                chatShowTimer = 8.0f;
+            }
+        }
+
         hitFlash = std::max(0.0f, hitFlash - deltaTime);
         chatShowTimer = std::max(0.0f, chatShowTimer - deltaTime);
 
@@ -943,16 +1155,6 @@ static int RunApp()
         const float cardStartX = sidebarWidth + contentMargin;
         const float cardStartY = 180.0f;
 
-        const char* gameNames[] = {
-            "KLYRO PLAZA",
-            "BLOCK WORLD",
-            "TEST ARENA",
-            "NIGHT CITY",
-            "THE LAB",
-            "SKY RUN",
-            "CITY RP",
-            "OBBY RUN",
-        };
         const glm::vec3 gameColors[] = {
             glm::vec3(0.32f, 0.48f, 0.95f),
             glm::vec3(0.28f, 0.65f, 0.44f),
@@ -1343,7 +1545,7 @@ static int RunApp()
 
             if (activePage == 0)
             {
-            for (int i = 0; i < 8; ++i)
+            for (int i = 0; i < 8 && i < static_cast<int>(api.Games().size()); ++i)
             {
                 int column = i % cardColumns;
                 int row = i / cardColumns;
@@ -1352,9 +1554,7 @@ static int RunApp()
                 if (mousePosition.x >= cardX && mousePosition.x <= cardX + cardWidth &&
                     mousePosition.y >= cardY && mousePosition.y <= cardY + cardHeight)
                 {
-                    long long launchedGameId = 0;
-                    if (i < static_cast<int>(api.Games().size()))
-                        launchedGameId = api.Games()[i].id;
+                    const long long launchedGameId = api.Games()[i].id;
 #ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
                     if (!deviceConsentDecided)
                     {
@@ -1386,15 +1586,9 @@ static int RunApp()
         shadowShader.Bind();
         shadowShader.SetMat4("lightSpaceMatrix", lightSpace);
         sunShadow.BeginPass();
-        for (const CubeDef& c : cubes)
-        {
-            shadowShader.SetMat4("model", CubeMatrix(c));
-            cube->Draw();
-        }
-        if (model)
-        {
-            model->DrawDepth(shadowShader, modelTransform);
-        }
+        for (const auto& entry : remoteAvatars)
+            entry.second.character.DrawDepth(
+                shadowShader, *cube, entry.second.position, headAlpha);
         if (!homeScreen)
         {
             character.DrawDepth(shadowShader, *cube, player.position, headAlpha);
@@ -1431,24 +1625,9 @@ static int RunApp()
         shader.SetMat4("model", glm::mat4(1.0f));
         ground->Draw();
 
-        // Cubes
-        for (const CubeDef& c : cubes)
-        {
-            Material material;
-            material.color = c.color;
-            material.specStrength = c.specStrength;
-            material.shininess = c.shininess;
-            material.Apply(shader);
-
-            shader.SetMat4("model", CubeMatrix(c));
-            cube->Draw();
-        }
-
-        // Model
-        if (model)
-        {
-            model->Draw(shader, modelTransform);
-        }
+        for (const auto& entry : remoteAvatars)
+            entry.second.character.Draw(
+                shader, *cube, entry.second.position, headAlpha);
         if (!homeScreen)
         {
             character.Draw(shader, *cube, player.position, headAlpha);
@@ -1754,7 +1933,11 @@ static int RunApp()
                 hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
                              glm::vec3(1.0f));
 
-                for (int i = 0; i < 8; ++i)
+                if (api.Games().empty())
+                    hud.DrawText("No games are available on the server.",
+                                 cardStartX, cardStartY, 16.0f, glm::vec3(0.72f));
+
+                for (int i = 0; i < 8 && i < static_cast<int>(api.Games().size()); ++i)
                 {
                     int column = i % cardColumns;
                     int row = i / cardColumns;
@@ -1771,10 +1954,8 @@ static int RunApp()
                              hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f);
                     hud.Rect(cardX + 12.0f, cardY + cardHeight - 62.0f, cardWidth - 24.0f, 50.0f,
                              glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
-                    const char* gameName = gameNames[i];
-                    if (i < static_cast<int>(api.Games().size()))
-                        gameName = api.Games()[i].name.c_str();
-                    hud.DrawText(gameName, cardX + 20.0f, cardY + cardHeight - 48.0f,
+                    hud.DrawText(api.Games()[i].name.c_str(), cardX + 20.0f,
+                                 cardY + cardHeight - 48.0f,
                                  16.0f, glm::vec3(0.95f));
                     hud.DrawText("PLAY", cardX + 20.0f, cardY + cardHeight - 25.0f,
                                  12.0f, hovered ? glm::vec3(0.55f, 0.75f, 1.0f) :
@@ -2210,12 +2391,21 @@ static int RunApp()
         window.SwapBuffers();
     }
 
-       // ---- Clean shutdown: the X button, Alt+F4 and the menu's quit all end up here ----
+    // ---- Clean shutdown: the X button, Alt+F4 and the menu's quit all end up here ----
     window.SetCursorCaptured(false);
 
     // 1. Let a game start that is still in flight finish.
     if (gameLaunchThread.joinable())
         gameLaunchThread.join();
+    if (gameLaunchComplete && gameLaunchSucceeded && gameLaunchGameId > 0)
+    {
+        const ApiResult leaveResult = api.LeaveGame(gameLaunchGameId);
+        if (!leaveResult.ok)
+            std::cerr << "Could not leave game server: " << leaveResult.message << "\n";
+    }
+    stopMultiplayer();
+    if (pageStatusIsError && !pageStatus.empty())
+        std::cerr << pageStatus << "\n";
 
     // 2. Stop the anti-cheat while everything else is still alive.
     try

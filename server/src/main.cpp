@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <deque>
 #include <ctime>
@@ -414,6 +415,20 @@ void initialize_database(const std::string& path) {
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
             FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS game_players (
+            game_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            x REAL NOT NULL DEFAULT 0,
+            y REAL NOT NULL DEFAULT 0,
+            z REAL NOT NULL DEFAULT 0,
+            yaw REAL NOT NULL DEFAULT 0,
+            last_seen_at TEXT NOT NULL,
+            PRIMARY KEY(game_id, user_id),
+            FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE CASCADE,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_game_players_activity
+            ON game_players(game_id, last_seen_at DESC);
         CREATE TABLE IF NOT EXISTS audit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             actor_id INTEGER,
@@ -806,6 +821,11 @@ int main(int argc, char** argv) {
             {"auth", {"/api/v1/auth/signup", "/api/v1/auth/login", "/api/v1/auth/logout"}},
             {"users", "/api/v1/users"},
             {"games", "/api/v1/games"},
+            {"gameRooms", {
+                {"join", "/api/v1/games/:id/join"},
+                {"sync", "/api/v1/games/:id/sync"},
+                {"leave", "/api/v1/games/:id/leave"}
+            }},
             {"assets", "/api/v1/assets"},
             {"assetUpload", "/api/v1/assets/:id/upload"},
             {"friends", "/api/v1/friends"},
@@ -1117,7 +1137,9 @@ int main(int argc, char** argv) {
         int limit = std::min(100, std::max(1, std::stoi(request.has_param("limit") ? request.get_param_value("limit") : "20")));
         std::lock_guard<std::mutex> lock(database_mutex);
         sqlite3_stmt* stmt = prepare(
-            "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, playing, "
+            "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, "
+            "(SELECT COUNT(*) FROM game_players gp WHERE gp.game_id=games.id "
+            "AND gp.last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 seconds')) AS playing, "
             "icon_url, place_url, created_at, updated_at FROM games "
             "WHERE is_private=0 AND name LIKE ? COLLATE NOCASE ORDER BY playing DESC, visits DESC LIMIT ?");
         std::string pattern = "%" + search + "%";
@@ -1280,6 +1302,248 @@ int main(int argc, char** argv) {
             sqlite3_finalize(stmt);
             success(response, {{"gameId", id}, {"server", nullptr}, {"message", "No available server"}});
         }
+    });
+
+    server->Post(R"(/api/v1/games/(\d+)/join)", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_auth(request, response, auth))
+            return;
+        if (!rate_limit("game_join|" + std::to_string(auth.id), 30, std::chrono::minutes(1))) {
+            error(response, 429, "Too many game joins"); return;
+        }
+        const long long id = std::stoll(request.matches[1]);
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* restriction = prepare(
+            "SELECT 1 FROM moderation_actions WHERE target_user_id=? "
+            "AND action='game_restriction' AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?) LIMIT 1");
+        sqlite3_bind_int64(restriction, 1, auth.id);
+        bind_text(restriction, 2, now_iso());
+        if (sqlite3_step(restriction) == SQLITE_ROW) {
+            sqlite3_finalize(restriction);
+            error(response, 403, "Game access is restricted");
+            return;
+        }
+        sqlite3_finalize(restriction);
+
+        sqlite3_stmt* game = prepare("SELECT owner_id, is_private, max_players FROM games WHERE id=?");
+        sqlite3_bind_int64(game, 1, id);
+        if (sqlite3_step(game) != SQLITE_ROW) {
+            sqlite3_finalize(game);
+            error(response, 404, "Game not found");
+            return;
+        }
+        const long long owner_id = sqlite3_column_int64(game, 0);
+        const bool is_private = sqlite3_column_int(game, 1) != 0;
+        const int max_players = sqlite3_column_int(game, 2);
+        sqlite3_finalize(game);
+        if (is_private && auth.id != owner_id) {
+            error(response, 404, "Game not found");
+            return;
+        }
+
+        const std::string now = now_iso();
+        const std::string active_since = iso_time(
+            std::chrono::system_clock::now() - std::chrono::seconds(15));
+        sqlite3_stmt* stale = prepare("DELETE FROM game_players WHERE game_id=? AND last_seen_at<?");
+        sqlite3_bind_int64(stale, 1, id);
+        bind_text(stale, 2, active_since);
+        const int stale_status = sqlite3_step(stale);
+        sqlite3_finalize(stale);
+        if (stale_status != SQLITE_DONE) {
+            error(response, 500, "Could not clear stale game players");
+            return;
+        }
+
+        sqlite3_stmt* existing = prepare("SELECT 1 FROM game_players WHERE game_id=? AND user_id=?");
+        sqlite3_bind_int64(existing, 1, id);
+        sqlite3_bind_int64(existing, 2, auth.id);
+        const int existing_status = sqlite3_step(existing);
+        const bool already_joined = existing_status == SQLITE_ROW;
+        sqlite3_finalize(existing);
+        if (existing_status != SQLITE_ROW && existing_status != SQLITE_DONE) {
+            error(response, 500, "Could not check game room membership");
+            return;
+        }
+        sqlite3_stmt* count_stmt = prepare("SELECT COUNT(*) FROM game_players WHERE game_id=?");
+        sqlite3_bind_int64(count_stmt, 1, id);
+        const int count_status = sqlite3_step(count_stmt);
+        if (count_status != SQLITE_ROW) {
+            sqlite3_finalize(count_stmt);
+            error(response, 500, "Could not count game room players");
+            return;
+        }
+        const int player_count = sqlite3_column_int(count_stmt, 0);
+        sqlite3_finalize(count_stmt);
+        if (!already_joined && player_count >= max_players) {
+            error(response, 409, "Game server is full");
+            return;
+        }
+
+        exec_sql("BEGIN IMMEDIATE");
+        sqlite3_stmt* join = prepare(
+            "INSERT INTO game_players(game_id, user_id, x, y, z, yaw, last_seen_at) "
+            "VALUES(?, ?, 0, 0, 9, 0, ?) ON CONFLICT(game_id, user_id) DO UPDATE SET "
+            "x=0, y=0, z=9, yaw=0, last_seen_at=excluded.last_seen_at");
+        sqlite3_bind_int64(join, 1, id);
+        sqlite3_bind_int64(join, 2, auth.id);
+        bind_text(join, 3, now);
+        const bool joined = sqlite3_step(join) == SQLITE_DONE;
+        sqlite3_finalize(join);
+        if (!joined) {
+            exec_sql("ROLLBACK");
+            error(response, 500, "Could not join game server");
+            return;
+        }
+        sqlite3_stmt* visit = prepare(
+            "INSERT INTO game_visits(user_id, game_id, visited_at) VALUES(?, ?, ?) "
+            "ON CONFLICT(user_id, game_id) DO UPDATE SET visited_at=excluded.visited_at");
+        sqlite3_bind_int64(visit, 1, auth.id);
+        sqlite3_bind_int64(visit, 2, id);
+        bind_text(visit, 3, now);
+        const bool visit_saved = sqlite3_step(visit) == SQLITE_DONE;
+        sqlite3_finalize(visit);
+        if (!visit_saved) {
+            exec_sql("ROLLBACK");
+            error(response, 500, "Could not record game visit");
+            return;
+        }
+        sqlite3_stmt* increment = prepare("UPDATE games SET visits=visits+1 WHERE id=?");
+        sqlite3_bind_int64(increment, 1, id);
+        const bool visit_counted = sqlite3_step(increment) == SQLITE_DONE;
+        sqlite3_finalize(increment);
+        if (!visit_counted) {
+            exec_sql("ROLLBACK");
+            error(response, 500, "Could not record game visit");
+            return;
+        }
+        exec_sql("COMMIT");
+
+        json players = json::array();
+        sqlite3_stmt* player_rows = prepare(
+            "SELECT gp.user_id, u.display_name, u.avatar_color, gp.x, gp.y, gp.z, gp.yaw "
+            "FROM game_players gp JOIN users u ON u.id=gp.user_id "
+            "WHERE gp.game_id=? AND gp.last_seen_at>=? ORDER BY gp.user_id");
+        sqlite3_bind_int64(player_rows, 1, id);
+        bind_text(player_rows, 2, active_since);
+        int player_status = SQLITE_OK;
+        while ((player_status = sqlite3_step(player_rows)) == SQLITE_ROW) {
+            players.push_back(row_object(player_rows,
+                {"userId", "displayName", "avatarColor", "x", "y", "z", "yaw"}));
+        }
+        sqlite3_finalize(player_rows);
+        if (player_status != SQLITE_DONE) {
+            error(response, 500, "Could not read game room players");
+            return;
+        }
+        success(response, {
+            {"gameId", id},
+            {"server", {{"id", id}, {"maxPlayers", max_players},
+                        {"playerCount", players.size()}}},
+            {"players", players}
+        });
+    });
+
+    server->Post(R"(/api/v1/games/(\d+)/sync)", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_auth(request, response, auth))
+            return;
+        if (!rate_limit("game_sync|" + std::to_string(auth.id), 180, std::chrono::minutes(1))) {
+            error(response, 429, "Too many game updates"); return;
+        }
+        json body;
+        try { body = json::parse(request.body); }
+        catch (...) { error(response, 400, "Invalid JSON"); return; }
+        if (!body.is_object() || !body.contains("x") || !body["x"].is_number() ||
+            !body.contains("y") || !body["y"].is_number() ||
+            !body.contains("z") || !body["z"].is_number() ||
+            !body.contains("yaw") || !body["yaw"].is_number()) {
+            error(response, 400, "Player position is required"); return;
+        }
+        const double x = body["x"].get<double>();
+        const double y = body["y"].get<double>();
+        const double z = body["z"].get<double>();
+        const double yaw = body["yaw"].get<double>();
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+            !std::isfinite(yaw) || std::abs(x) > 10000.0 || std::abs(z) > 10000.0 ||
+            y < -100.0 || y > 1000.0 || std::abs(yaw) > 7.0) {
+            error(response, 400, "Player position is out of range"); return;
+        }
+        const long long id = std::stoll(request.matches[1]);
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* restriction = prepare(
+            "SELECT 1 FROM moderation_actions WHERE target_user_id=? "
+            "AND action='game_restriction' AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?) LIMIT 1");
+        sqlite3_bind_int64(restriction, 1, auth.id);
+        bind_text(restriction, 2, now_iso());
+        if (sqlite3_step(restriction) == SQLITE_ROW) {
+            sqlite3_finalize(restriction);
+            sqlite3_stmt* remove_player = prepare(
+                "DELETE FROM game_players WHERE game_id=? AND user_id=?");
+            sqlite3_bind_int64(remove_player, 1, id);
+            sqlite3_bind_int64(remove_player, 2, auth.id);
+            sqlite3_step(remove_player);
+            sqlite3_finalize(remove_player);
+            error(response, 403, "Game access is restricted");
+            return;
+        }
+        sqlite3_finalize(restriction);
+        sqlite3_stmt* update = prepare(
+            "UPDATE game_players SET x=?, y=?, z=?, yaw=?, last_seen_at=? "
+            "WHERE game_id=? AND user_id=?");
+        sqlite3_bind_double(update, 1, x);
+        sqlite3_bind_double(update, 2, y);
+        sqlite3_bind_double(update, 3, z);
+        sqlite3_bind_double(update, 4, yaw);
+        bind_text(update, 5, now_iso());
+        sqlite3_bind_int64(update, 6, id);
+        sqlite3_bind_int64(update, 7, auth.id);
+        const bool updated = sqlite3_step(update) == SQLITE_DONE && sqlite3_changes(db) > 0;
+        sqlite3_finalize(update);
+        if (!updated) {
+            error(response, 409, "Join the game server before syncing");
+            return;
+        }
+
+        const std::string active_since = iso_time(
+            std::chrono::system_clock::now() - std::chrono::seconds(15));
+        json players = json::array();
+        sqlite3_stmt* player_rows = prepare(
+            "SELECT gp.user_id, u.display_name, u.avatar_color, gp.x, gp.y, gp.z, gp.yaw "
+            "FROM game_players gp JOIN users u ON u.id=gp.user_id "
+            "WHERE gp.game_id=? AND gp.last_seen_at>=? ORDER BY gp.user_id");
+        sqlite3_bind_int64(player_rows, 1, id);
+        bind_text(player_rows, 2, active_since);
+        int player_status = SQLITE_OK;
+        while ((player_status = sqlite3_step(player_rows)) == SQLITE_ROW) {
+            players.push_back(row_object(player_rows,
+                {"userId", "displayName", "avatarColor", "x", "y", "z", "yaw"}));
+        }
+        sqlite3_finalize(player_rows);
+        if (player_status != SQLITE_DONE) {
+            error(response, 500, "Could not read game room players");
+            return;
+        }
+        success(response, {{"gameId", id}, {"players", players}});
+    });
+
+    server->Post(R"(/api/v1/games/(\d+)/leave)", [](const httplib::Request& request, httplib::Response& response) {
+        AuthUser auth;
+        if (!require_auth(request, response, auth))
+            return;
+        const long long id = std::stoll(request.matches[1]);
+        std::lock_guard<std::mutex> lock(database_mutex);
+        sqlite3_stmt* leave = prepare("DELETE FROM game_players WHERE game_id=? AND user_id=?");
+        sqlite3_bind_int64(leave, 1, id);
+        sqlite3_bind_int64(leave, 2, auth.id);
+        if (sqlite3_step(leave) != SQLITE_DONE) {
+            sqlite3_finalize(leave);
+            error(response, 500, "Could not leave game server");
+            return;
+        }
+        sqlite3_finalize(leave);
+        success(response, {{"gameId", id}});
     });
 
     server->Delete(R"(/api/v1/games/(\d+))", [](const httplib::Request& request, httplib::Response& response) {
