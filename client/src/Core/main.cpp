@@ -197,6 +197,7 @@ static int RunApp()
     ApiClient api(apiUrl, apiUrl.rfind("https://", 0) == 0 ? 443 : 8080);
     klyro::UltimateAntiCheatRuntime antiCheat(api);
     ApiResult startupResult = api.FetchGames();
+    std::string gameCatalogError = startupResult.ok ? "" : startupResult.message;
     std::string loginUsername;
     std::string loginPassword;
     std::string signupDisplayName;
@@ -283,6 +284,8 @@ static int RunApp()
     std::string friendSearch;
     std::string groupNameInput;
     std::string groupDescriptionInput;
+    std::string gameNameInput;
+    std::string gameDescriptionInput;
     int pageTextField = -1;
     long long selectedMessageFriend = 0;
     bool marketplaceSelected = false;
@@ -832,20 +835,31 @@ static int RunApp()
             }
             else if (homeScreen && pageTextField >= 0)
             {
-                std::string* field = pageTextField == 0 ? &messageInput :
-                                     pageTextField == 1 ? &friendSearch :
-                                     pageTextField == 2 ? &groupNameInput :
-                                                          &groupDescriptionInput;
-                for (char ch : typedText)
+                std::string* field = nullptr;
+                switch (pageTextField)
                 {
-                    if (ch != '\n' && ch != '\r')
-                        field->push_back(ch);
+                case 0: field = &messageInput; break;
+                case 1: field = &friendSearch; break;
+                case 2: field = &groupNameInput; break;
+                case 3: field = &groupDescriptionInput; break;
+                case 4: field = &gameNameInput; break;
+                case 5: field = &gameDescriptionInput; break;
+                default: break;
                 }
-                const size_t maxLength = pageTextField == 0 ? 4000 :
-                                         pageTextField == 1 ? 32 :
-                                         pageTextField == 2 ? 100 : 2000;
-                if (field->size() > maxLength)
-                    field->resize(maxLength);
+                if (field)
+                {
+                    for (char ch : typedText)
+                    {
+                        if (ch != '\n' && ch != '\r')
+                            field->push_back(ch);
+                    }
+                    const size_t maxLength = pageTextField == 0 ? 4000 :
+                                             pageTextField == 1 ? 32 :
+                                             pageTextField == 2 || pageTextField == 4 ? 100 :
+                                             pageTextField == 3 || pageTextField == 5 ? 2000 : 0;
+                    if (field->size() > maxLength)
+                        field->resize(maxLength);
+                }
             }
         }
 
@@ -866,11 +880,18 @@ static int RunApp()
             }
             else if (homeScreen && pageTextField >= 0)
             {
-                std::string* field = pageTextField == 0 ? &messageInput :
-                                     pageTextField == 1 ? &friendSearch :
-                                     pageTextField == 2 ? &groupNameInput :
-                                                          &groupDescriptionInput;
-                if (!field->empty())
+                std::string* field = nullptr;
+                switch (pageTextField)
+                {
+                case 0: field = &messageInput; break;
+                case 1: field = &friendSearch; break;
+                case 2: field = &groupNameInput; break;
+                case 3: field = &groupDescriptionInput; break;
+                case 4: field = &gameNameInput; break;
+                case 5: field = &gameDescriptionInput; break;
+                default: break;
+                }
+                if (field && !field->empty())
                     field->pop_back();
             }
         }
@@ -1109,7 +1130,13 @@ static int RunApp()
                             authStatus = sessionSaved ? "Signed in" :
                                 "Sign-in will not be remembered on this device";
                             authStatusIsError = !sessionSaved;
-                            api.FetchGames();
+                            const ApiResult gamesResult = api.FetchGames();
+                            gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                            if (!gamesResult.ok)
+                            {
+                                pageStatus = "Could not load server games: " + gamesResult.message;
+                                pageStatusIsError = true;
+                            }
                         }
                     }
                 }
@@ -1124,7 +1151,13 @@ static int RunApp()
                         authStatus = sessionSaved ? "Signed in" :
                             "Sign-in will not be remembered on this device";
                         authStatusIsError = !sessionSaved;
-                        api.FetchGames();
+                        const ApiResult gamesResult = api.FetchGames();
+                        gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                        if (!gamesResult.ok)
+                        {
+                            pageStatus = "Could not load server games: " + gamesResult.message;
+                            pageStatusIsError = true;
+                        }
                     }
                 }
                 if (!result.ok)
@@ -1505,6 +1538,59 @@ static int RunApp()
                         break;
                     }
                 }
+            }
+            else if (activePage == 9)
+            {
+                const float formX = cardStartX + 24.0f;
+                const float formWidth = contentWidth - 48.0f;
+                if (mousePosition.x >= formX && mousePosition.x <= formX + formWidth &&
+                    mousePosition.y >= 184.0f && mousePosition.y <= 226.0f)
+                    pageTextField = 4;
+                else if (mousePosition.x >= formX && mousePosition.x <= formX + formWidth &&
+                         mousePosition.y >= 250.0f && mousePosition.y <= 350.0f)
+                    pageTextField = 5;
+                else if (mousePosition.x >= formX && mousePosition.x <= formX + 150.0f &&
+                         mousePosition.y >= 380.0f && mousePosition.y <= 422.0f)
+                {
+                    if (gameNameInput.empty())
+                    {
+                        pageStatus = "Enter a game name before publishing";
+                        pageStatusIsError = true;
+                    }
+                    else
+                    {
+                        const ApiResult createResult =
+                            api.CreateGame(gameNameInput, gameDescriptionInput);
+                        if (!createResult.ok)
+                        {
+                            pageStatus = createResult.message;
+                            pageStatusIsError = true;
+                        }
+                        else
+                        {
+                            gameNameInput.clear();
+                            gameDescriptionInput.clear();
+                            pageTextField = -1;
+                            const ApiResult gamesResult = api.FetchGames();
+                            gameCatalogError = gamesResult.ok ? "" : gamesResult.message;
+                            if (!gamesResult.ok)
+                            {
+                                pageStatus = "Game published, but the catalog could not be refreshed: " +
+                                    gamesResult.message;
+                                pageStatusIsError = true;
+                            }
+                            else
+                            {
+                                activePage = 0;
+                                pageStatus = "Game published to the server";
+                                pageStatusIsError = false;
+                            }
+                        }
+                    }
+                    pageTextField = -1;
+                }
+                else
+                    pageTextField = -1;
             }
 
             if (activePage == 1)
@@ -1933,8 +2019,16 @@ static int RunApp()
                 hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
                              glm::vec3(1.0f));
 
-                if (api.Games().empty())
-                    hud.DrawText("No games are available on the server.",
+                if (api.Games().empty() && !gameCatalogError.empty())
+                {
+                    std::string message = "Could not load server games: " + gameCatalogError;
+                    if (message.size() > 100)
+                        message = message.substr(0, 97) + "...";
+                    hud.DrawText(message, cardStartX, cardStartY, 16.0f,
+                                 glm::vec3(1.0f, 0.48f, 0.42f));
+                }
+                else if (api.Games().empty())
+                    hud.DrawText("No server-hosted games yet. Select CREATE to publish one.",
                                  cardStartX, cardStartY, 16.0f, glm::vec3(0.72f));
 
                 for (int i = 0; i < 8 && i < static_cast<int>(api.Games().size()); ++i)
@@ -1980,6 +2074,7 @@ static int RunApp()
                 const bool featurePage = activePage >= 2 && activePage <= 6;
                 const float pageCardHeight = activePage == 1
                     ? 300.0f
+                    : activePage == 9 ? 340.0f
                     : featurePage ? std::max(230.0f, static_cast<float>(screenHeight) - 206.0f)
                                   : 230.0f;
                 hud.Rect(cardStartX, 132.0f, contentWidth, pageCardHeight,
@@ -2334,6 +2429,37 @@ static int RunApp()
                                   contentWidth * 0.38f, 38.0f, pageTextField == 3);
                         drawButton("CREATE", formX, 290.0f, 120.0f, 40.0f, false);
                     }
+                }
+                else if (activePage == 9)
+                {
+                    const float formX = cardStartX + 24.0f;
+                    const float formWidth = contentWidth - 48.0f;
+                    const glm::vec3 accent(0.42f, 0.61f, 1.0f);
+                    hud.DrawText("PUBLISH A GAME ROOM", formX, 154.0f, 15.0f, accent);
+                    hud.DrawText("Your game will be listed on the server and open to other players.",
+                                 formX, 170.0f, 13.0f, glm::vec3(0.72f));
+
+                    auto drawGameInput = [&](const std::string& value,
+                                             const std::string& hint,
+                                             float y, float height, bool focused)
+                    {
+                        hud.Rect(formX, y, formWidth, height,
+                                 focused ? glm::vec3(0.20f, 0.25f, 0.34f) :
+                                           glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                        std::string display = value.empty() ? hint : value;
+                        if (display.size() > 84)
+                            display = display.substr(0, 81) + "...";
+                        hud.DrawText(display, formX + 10.0f, y + 13.0f, 14.0f,
+                                     value.empty() ? glm::vec3(0.48f) : glm::vec3(1.0f));
+                    };
+                    drawGameInput(gameNameInput, "Game name (required)", 184.0f, 42.0f,
+                                  pageTextField == 4);
+                    drawGameInput(gameDescriptionInput, "Description (optional)", 250.0f,
+                                  100.0f, pageTextField == 5);
+                    hud.Rect(formX, 380.0f, 150.0f, 42.0f,
+                             glm::vec3(0.24f, 0.42f, 0.82f), 1.0f);
+                    hud.DrawTextCentered("PUBLISH", formX + 75.0f, 394.0f, 15.0f,
+                                         glm::vec3(1.0f));
                 }
                 else
                 {
