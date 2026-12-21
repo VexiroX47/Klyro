@@ -132,9 +132,9 @@ struct StudioEditor
         // ---- Click a part in the 3D view ----
         if (click && !popup && inView && !usedClick && !looking)
         {
-            const glm::vec4 far = glm::inverse(vp) *
+            const glm::vec4 farPoint = glm::inverse(vp) *
                 glm::vec4(mouse.x / w * 2 - 1, 1 - mouse.y / h * 2, 1, 1);
-            const glm::vec3 dir = glm::normalize(glm::vec3(far) / far.w - camera.position);
+            const glm::vec3 dir = glm::normalize(glm::vec3(farPoint) / farPoint.w - camera.position);
             float best = 1e9f;
             selected = -1;
             for (int i = 0; i < count(); ++i)
