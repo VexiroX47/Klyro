@@ -2124,8 +2124,9 @@ static int RunApp()
                                 studioProject.parts.begin(), studioProject.parts.end(),
                                 [&](const StudioPart& part) { return part.name == name; }));
                             studioProject.parts.push_back({
-                                name, {0.0f, 0.5f, 0.0f}, {2.0f, 1.0f, 2.0f},
-                                {0.0f}, {0.25f, 0.72f, 0.48f},
+                                name, glm::vec3(0.0f, 0.5f, 0.0f),
+                                glm::vec3(2.0f, 1.0f, 2.0f),
+                                glm::vec3(0.0f), glm::vec3(0.25f, 0.72f, 0.48f),
                             });
                             studioSelectedPart =
                                 static_cast<int>(studioProject.parts.size()) - 1;
