@@ -94,6 +94,41 @@ public:
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 
+    // extraGap: pixels the crosshair spreads apart (used for recoil). hit: turns it red.
+    void DrawCrosshair(float extraGap, bool hit) const
+    {
+        const float scale = static_cast<float>(m_Height) / 720.0f;   // keeps the size right on any screen
+        const float cx = std::floor(m_Width * 0.5f);
+        const float cy = std::floor(m_Height * 0.5f);
+
+        const float thickness = std::max(2.0f, std::round(3.0f * scale));
+        const float length = std::max(4.0f, std::round(9.0f * scale));
+        const float gap = std::round((4.0f + extraGap) * scale);
+        const float outline = std::max(1.0f, std::round(scale));
+        const float half = thickness * 0.5f;
+
+        const glm::vec3 color = hit ? glm::vec3(1.0f, 0.25f, 0.25f) : glm::vec3(0.35f, 1.0f, 0.45f);
+        const glm::vec3 black(0.0f);
+
+        // x, y, width, height of the four bars: top, bottom, left, right
+        const float bars[4][4] = {
+            { cx - half,          cy - gap - length, thickness, length },
+            { cx - half,          cy + gap,          thickness, length },
+            { cx - gap - length,  cy - half,         length,    thickness },
+            { cx + gap,           cy - half,         length,    thickness },
+        };
+
+        // Outlines first, so one bar's outline never covers another bar
+        for (const auto& b : bars)
+        {
+            Rect(b[0] - outline, b[1] - outline, b[2] + 2.0f * outline, b[3] + 2.0f * outline, black, 0.85f);
+        }
+        for (const auto& b : bars)
+        {
+            Rect(b[0], b[1], b[2], b[3], color);
+        }
+    }
+
     void DrawText(const std::string& text, float x, float y, float height,
                   const glm::vec3& color, float alpha = 1.0f) const
     {
@@ -213,41 +248,7 @@ public:
         DrawText(text, centerX - textWidth * 0.5f, y, height, color, alpha);
     }
 
-void DrawCrosshair(float extraGap, bool hit) const
-    {
-        const float scale = static_cast<float>(m_Height) / 720.0f;   // keeps the size right on any screen
-        const float cx = std::floor(m_Width * 0.5f);
-        const float cy = std::floor(m_Height * 0.5f);
-
-        const float thickness = std::max(2.0f, std::round(3.0f * scale));
-        const float length = std::max(4.0f, std::round(9.0f * scale));
-        const float gap = std::round((4.0f + extraGap) * scale);
-        const float outline = std::max(1.0f, std::round(scale));
-        const float half = thickness * 0.5f;
-
-        const glm::vec3 color = hit ? glm::vec3(1.0f, 0.25f, 0.25f) : glm::vec3(0.35f, 1.0f, 0.45f);
-        const glm::vec3 black(0.0f);
-
-        // x, y, width, height of the four bars: top, bottom, left, right
-        const float bars[4][4] = {
-            { cx - half,          cy - gap - length, thickness, length },
-            { cx - half,          cy + gap,          thickness, length },
-            { cx - gap - length,  cy - half,         length,    thickness },
-            { cx + gap,           cy - half,         length,    thickness },
-        };
-
-        // Outlines first, so one bar's outline never covers another bar
-        for (const auto& b : bars)
-        {
-            Rect(b[0] - outline, b[1] - outline, b[2] + 2.0f * outline, b[3] + 2.0f * outline, black, 0.85f);
-        }
-        for (const auto& b : bars)
-        {
-            Rect(b[0], b[1], b[2], b[3], color);
-        }
-    }
-
-        // One digit drawn from seven bars, like a digital clock. x, y = top-left corner, h = digit height.
+    // One digit drawn from seven bars, like a digital clock. x, y = top-left corner, h = digit height.
     void DrawDigit(int digit, float x, float y, float h, const glm::vec3& color, float alpha = 1.0f) const
     {
         static const bool lit[10][7] = {
