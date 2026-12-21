@@ -2125,7 +2125,7 @@ static int RunApp()
                                 [&](const StudioPart& part) { return part.name == name; }));
                             studioProject.parts.push_back({
                                 name, {0.0f, 0.5f, 0.0f}, {2.0f, 1.0f, 2.0f},
-                                {0.0f}, {0.25f, 0.72f, 0.48f},
+                                glm::vec3(0.0f), {0.25f, 0.72f, 0.48f},
                             });
                             studioSelectedPart =
                                 static_cast<int>(studioProject.parts.size()) - 1;
@@ -2785,7 +2785,19 @@ static int RunApp()
                              glm::vec3(0.90f));
             if (cursorCaptured)
             {
-                hud.DrawCrosshair(gun.Recoil() * 8.0f, hitFlash > 0.0f);
+                // Crosshair: a small dot in the middle of the screen (turns red on a hit)
+                const float dotScale = static_cast<float>(screenHeight) / 720.0f;
+                const float dotSize = std::max(3.0f, std::round(4.0f * dotScale));
+                const float dotOutline = std::max(1.0f, std::round(dotScale));
+                const float dotX = std::floor(static_cast<float>(screenWidth) * 0.5f - dotSize * 0.5f);
+                const float dotY = std::floor(static_cast<float>(screenHeight) * 0.5f - dotSize * 0.5f);
+                const glm::vec3 dotColor = hitFlash > 0.0f
+                    ? glm::vec3(1.0f, 0.25f, 0.25f)
+                    : glm::vec3(0.35f, 1.0f, 0.45f);
+                hud.Rect(dotX - dotOutline, dotY - dotOutline,
+                         dotSize + 2.0f * dotOutline, dotSize + 2.0f * dotOutline,
+                         glm::vec3(0.0f), 0.85f);
+                hud.Rect(dotX, dotY, dotSize, dotSize, dotColor);
             }
 
             // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
