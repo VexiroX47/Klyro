@@ -23,6 +23,10 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+function activeGameSince() {
+  return new Date(Date.now() - 15000).toISOString();
+}
+
 function hex(bytes) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -169,6 +173,23 @@ function getUserPart(request) {
   return request.headers.get("CF-Connecting-IP") || "unknown";
 }
 
+async function getGamePlayers(env, gameId, activeSince) {
+  const result = await env.DB.prepare(
+    "SELECT gp.user_id, u.display_name, u.avatar_color, gp.x, gp.y, gp.z, gp.yaw " +
+    "FROM game_players gp JOIN users u ON u.id = gp.user_id " +
+    "WHERE gp.game_id = ? AND gp.last_seen_at >= ? ORDER BY gp.user_id",
+  ).bind(gameId, activeSince).all();
+  return result.results.map((row) => ({
+    userId: row.user_id,
+    displayName: row.display_name,
+    avatarColor: row.avatar_color,
+    x: row.x,
+    y: row.y,
+    z: row.z,
+    yaw: row.yaw,
+  }));
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -203,6 +224,11 @@ export default {
         auth: ["/api/v1/auth/signup", "/api/v1/auth/login", "/api/v1/auth/logout"],
         users: "/api/v1/users",
         games: "/api/v1/games",
+        gameRooms: {
+          join: "/api/v1/games/:id/join",
+          sync: "/api/v1/games/:id/sync",
+          leave: "/api/v1/games/:id/leave",
+        },
         assets: "/api/v1/assets",
         assetUpload: "/api/v1/assets/:id/upload",
         friends: "/api/v1/friends",
@@ -414,7 +440,9 @@ export default {
         const search = url.searchParams.get("search") || "";
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 20)));
         const result = await env.DB.prepare(
-          "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, playing, " +
+          "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, " +
+          "(SELECT COUNT(*) FROM game_players gp WHERE gp.game_id = games.id " +
+          "AND gp.last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-15 seconds')) AS playing, " +
           "icon_url, place_url, created_at, updated_at FROM games " +
           "WHERE is_private = 0 AND name LIKE ? ORDER BY playing DESC, visits DESC LIMIT ?",
         ).bind(`%${search}%`, limit).all();
@@ -512,6 +540,110 @@ export default {
         } : null,
         ...(server ? {} : { message: "No available server" }),
       });
+    }
+
+    const joinMatch = path.match(/^\/api\/v1\/games\/(\d+)\/join$/);
+    if (joinMatch && method === "POST") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (!(await rateLimit(env, `game_join:${auth.id}`, 30, 60))) {
+        return error(429, "Too many game joins");
+      }
+      const restriction = await env.DB.prepare(
+        "SELECT 1 FROM moderation_actions WHERE target_user_id = ? " +
+        "AND action = 'game_restriction' AND revoked_at IS NULL " +
+        "AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+      ).bind(auth.id, nowIso()).first();
+      if (restriction) return error(403, "Game access is restricted");
+
+      const gameId = Number(joinMatch[1]);
+      const game = await env.DB.prepare(
+        "SELECT owner_id, is_private, max_players FROM games WHERE id = ?",
+      ).bind(gameId).first();
+      if (!game || (game.is_private && game.owner_id !== auth.id)) {
+        return error(404, "Game not found");
+      }
+
+      const now = nowIso();
+      const activeSince = activeGameSince();
+      await env.DB.prepare(
+        "DELETE FROM game_players WHERE game_id = ? AND last_seen_at < ?",
+      ).bind(gameId, activeSince).run();
+      const joined = await env.DB.prepare(
+        "INSERT INTO game_players(game_id, user_id, x, y, z, yaw, last_seen_at) " +
+        "SELECT ?, ?, 0, 0, 9, 0, ? WHERE " +
+        "EXISTS (SELECT 1 FROM game_players WHERE game_id = ? AND user_id = ?) OR " +
+        "(SELECT COUNT(*) FROM game_players WHERE game_id = ? AND last_seen_at >= ?) < ? " +
+        "ON CONFLICT(game_id, user_id) DO UPDATE SET " +
+        "x = 0, y = 0, z = 9, yaw = 0, last_seen_at = excluded.last_seen_at",
+      ).bind(gameId, auth.id, now, gameId, auth.id, gameId, activeSince, game.max_players).run();
+      if (!joined.meta.changes) return error(409, "Game server is full");
+
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO game_visits(user_id, game_id, visited_at) VALUES(?, ?, ?) " +
+          "ON CONFLICT(user_id, game_id) DO UPDATE SET visited_at = excluded.visited_at",
+        ).bind(auth.id, gameId, now),
+        env.DB.prepare("UPDATE games SET visits = visits + 1 WHERE id = ?").bind(gameId),
+      ]);
+      const players = await getGamePlayers(env, gameId, activeSince);
+      return success({
+        gameId,
+        server: { id: gameId, maxPlayers: game.max_players, playerCount: players.length },
+        players,
+      });
+    }
+
+    const syncMatch = path.match(/^\/api\/v1\/games\/(\d+)\/sync$/);
+    if (syncMatch && method === "POST") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      if (!(await rateLimit(env, `game_sync:${auth.id}`, 180, 60))) {
+        return error(429, "Too many game updates");
+      }
+      const body = await readJson(request);
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+          ![body.x, body.y, body.z, body.yaw].every(Number.isFinite)) {
+        return error(400, "Player position is required");
+      }
+      if (Math.abs(body.x) > 10000 || body.y < -100 || body.y > 1000 ||
+          Math.abs(body.z) > 10000 || Math.abs(body.yaw) > 7) {
+        return error(400, "Player position is out of range");
+      }
+
+      const gameId = Number(syncMatch[1]);
+      const restriction = await env.DB.prepare(
+        "SELECT 1 FROM moderation_actions WHERE target_user_id = ? " +
+        "AND action = 'game_restriction' AND revoked_at IS NULL " +
+        "AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+      ).bind(auth.id, nowIso()).first();
+      if (restriction) {
+        await env.DB.prepare(
+          "DELETE FROM game_players WHERE game_id = ? AND user_id = ?",
+        ).bind(gameId, auth.id).run();
+        return error(403, "Game access is restricted");
+      }
+      const result = await env.DB.prepare(
+        "UPDATE game_players SET x = ?, y = ?, z = ?, yaw = ?, last_seen_at = ? " +
+        "WHERE game_id = ? AND user_id = ?",
+      ).bind(body.x, body.y, body.z, body.yaw, nowIso(), gameId, auth.id).run();
+      if (!result.meta.changes) return error(409, "Join the game server before syncing");
+
+      return success({
+        gameId,
+        players: await getGamePlayers(env, gameId, activeGameSince()),
+      });
+    }
+
+    const leaveMatch = path.match(/^\/api\/v1\/games\/(\d+)\/leave$/);
+    if (leaveMatch && method === "POST") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      const gameId = Number(leaveMatch[1]);
+      await env.DB.prepare(
+        "DELETE FROM game_players WHERE game_id = ? AND user_id = ?",
+      ).bind(gameId, auth.id).run();
+      return success({ gameId });
     }
 
     if (path === "/api/v1/assets" && (method === "GET" || method === "POST")) {

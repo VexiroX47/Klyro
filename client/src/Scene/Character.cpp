@@ -375,7 +375,6 @@ std::array<Character::Part, Character::PartCount> Character::BuildParts(
         parts[index++] = { transform, color, alpha, specStrength, shininess };
     };
 
-    const glm::vec3 shirtColor(0.12f, 0.38f, 0.88f);
     const glm::vec3 skinColor(0.94f, 0.68f, 0.43f);
     const glm::vec3 pantsColor(0.10f, 0.13f, 0.22f);
     const glm::vec3 shoeColor(0.055f, 0.065f, 0.085f);
@@ -389,7 +388,7 @@ std::array<Character::Part, Character::PartCount> Character::BuildParts(
                 glm::vec3(0.74f * (1.0f + 0.010f * b),
                           0.69f * (1.0f + 0.012f * b),
                           0.38f * (1.0f + 0.030f * b))),
-        shirtColor, 0.06f, 20.0f);
+        m_ShirtColor, 0.06f, 20.0f);
     add(MakeBox(neck, glm::vec3(0.0f, 0.225f, 0.0f), glm::vec3(0.45f)),
         skinColor, 0.02f, 10.0f, headAlpha);
 
@@ -437,7 +436,7 @@ std::array<Character::Part, Character::PartCount> Character::BuildParts(
 
     // Collar.
     add(MakeBox(spine, glm::vec3(0.0f, 0.70f, -0.005f),
-                glm::vec3(0.22f, 0.075f, 0.24f)), shirtColor, 0.03f, 12.0f);
+                glm::vec3(0.22f, 0.075f, 0.24f)), m_ShirtColor, 0.03f, 12.0f);
 
     return parts;
 }

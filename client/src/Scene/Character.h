@@ -38,6 +38,8 @@ public:
     // velocity   : world-space velocity of the avatar (y is used for jump/fall detection)
     // onGround   : true while the avatar is standing on something
     void Update(const glm::vec3& velocity, float deltaTime, bool onGround);
+    void SetFacingYaw(float yaw) { m_FacingYaw = yaw; }
+    void SetShirtColor(const glm::vec3& color) { m_ShirtColor = color; }
 
     void Draw(Shader& shader, Mesh& cube, const glm::vec3& feetPosition,
               float headAlpha = 1.0f) const;
@@ -62,6 +64,7 @@ private:
 
     // Facing / locomotion
     float m_FacingYaw = 0.0f;
+    glm::vec3 m_ShirtColor{0.12f, 0.38f, 0.88f};
     float m_RunPhase = 0.0f;       // walk / run cycle phase (radians)
     float m_WalkBlend = 0.0f;      // 0 = idle pose, 1 = locomotion pose
     float m_Speed = 0.0f;          // smoothed planar speed

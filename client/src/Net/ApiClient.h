@@ -46,6 +46,9 @@ public:
     ApiResult FetchMe();
     ApiResult FetchGames();
     ApiResult VisitGame(long long gameId);
+    ApiResult JoinGame(long long gameId);
+    ApiResult SyncGame(long long gameId, float x, float y, float z, float yaw);
+    ApiResult LeaveGame(long long gameId);
     ApiResult FetchInventory();
     ApiResult FetchAssets();
     ApiResult PurchaseAsset(long long assetId);
