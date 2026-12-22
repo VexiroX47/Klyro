@@ -366,8 +366,35 @@ struct StudioEditor
         if (action == Action::PlayTest) { popup = 3; loading = 1.0f; action = Action::None; }
         if (popup == 3)
         {
-            hud.Rect(0, 0, w, h, panel);
-            hud.DrawText("Loading game...", w / 2 - 90 * ui, h / 2 - 16 * ui, 32 * ui, glm::vec3(1));
+            const float cx = w * 0.5f;
+            const float cy = h * 0.5f;
+            const float cardW = std::min(520.0f * ui, w - 48.0f * ui);
+            const float cardH = 190.0f * ui;
+            const float cardX = cx - cardW * 0.5f;
+            const float cardY = cy - cardH * 0.5f;
+            const glm::vec3 blue(0.20f, 0.48f, 0.92f);
+
+            hud.Rect(0, 0, w, h, glm::vec3(0.055f, 0.065f, 0.085f), 0.96f);
+            hud.Rect(cardX, cardY, cardW, cardH,
+                     glm::vec3(0.11f, 0.13f, 0.17f), 18.0f * ui);
+            hud.Rect(cardX, cardY, 7.0f * ui, cardH, blue, 1.0f, 18.0f * ui);
+            hud.DrawTextCentered("KLYRO",
+                                 cx, cardY + 24.0f * ui, 30.0f * ui,
+                                 glm::vec3(1));
+            hud.DrawTextCentered("Loading Play Test",
+                                 cx, cardY + 70.0f * ui, 21.0f * ui,
+                                 glm::vec3(0.78f, 0.84f, 0.92f));
+            hud.DrawTextCentered("Preparing your local world...",
+                                 cx, cardY + 108.0f * ui, 16.0f * ui,
+                                 glm::vec3(0.92f));
+
+            const float barW = cardW - 64.0f * ui;
+            const float barX = cardX + 32.0f * ui;
+            const float barY = cardY + cardH - 42.0f * ui;
+            hud.Rect(barX, barY, barW, 9.0f * ui,
+                     glm::vec3(0.055f, 0.070f, 0.095f), 1.0f, 4.0f * ui);
+            hud.Rect(barX, barY, barW * (1.0f - loading),
+                     9.0f * ui, blue, 1.0f, 4.0f * ui);
             loading -= std::min(dt, 0.05f);
             if (loading <= 0) { popup = 0; action = Action::PlayTest; }
         }

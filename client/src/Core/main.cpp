@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <future>
+#include <set>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -461,6 +462,7 @@ static int RunApp()
     bool gameLaunchSucceeded = false;
     std::string gameLaunchStage;
     std::chrono::steady_clock::time_point gameLaunchStageStartedAt{};
+    std::string gameLaunchName;
     std::string gameLaunchError;
     std::string gameLaunchGenre;
     nlohmann::json gameLaunchResponse = nlohmann::json::object();
@@ -472,6 +474,9 @@ static int RunApp()
     glm::vec3 multiplayerPosition{0.0f};
     float multiplayerYaw = 0.0f;
     nlohmann::json multiplayerSnapshot = nlohmann::json::array();
+    nlohmann::json proximityMessages = nlohmann::json::array();
+    std::set<long long> proximityMessageIds;
+    float proximityChatPollTimer = 0.0f;
     std::string multiplayerError;
     long long activeGameId = 0;
     std::map<long long, RemoteAvatar> remoteAvatars;
@@ -503,6 +508,8 @@ static int RunApp()
         blockSandboxMode = false;
         activeGameGenre.clear();
         remoteAvatars.clear();
+        proximityMessageIds.clear();
+        proximityMessages = nlohmann::json::array();
         activeStudioScript = false;
         activeStudioScriptRuntime = KlyroScriptRuntime{};
         activeStudioProject = StudioProject{};
@@ -560,6 +567,21 @@ static int RunApp()
                     {
                         std::lock_guard<std::mutex> lock(multiplayerMutex);
                         multiplayerSnapshot = result.data["players"];
+                    }
+                    proximityChatPollTimer -= 0.5f;
+                    if (proximityChatPollTimer <= 0.0f)
+                    {
+                       proximityChatPollTimer = 2.0f;
+                       const ApiResult chatResult = api.FetchMessages(
+                           "proximity:" + std::to_string(gameId));
+                       if (chatResult.ok &&
+                           chatResult.data.is_object() &&
+                           chatResult.data.contains("messages") &&
+                           chatResult.data["messages"].is_array())
+                       {
+                           std::lock_guard<std::mutex> lock(multiplayerMutex);
+                           proximityMessages = chatResult.data["messages"];
+                       }
                     }
                     for (int i = 0; i < 5 && !multiplayerStop.load(); ++i)
                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -643,13 +665,19 @@ static int RunApp()
 
         gameLaunchPending = true;
         std::string genre = "Custom";
+        std::string gameName = "Game";
         for (const KlyroGame& game : api.Games())
         {
             if (game.id == gameId)
             {
+                gameName = game.name;
                 genre = game.genre;
                 break;
             }
+        }
+        {
+            std::lock_guard<std::mutex> lock(gameLaunchMutex);
+            gameLaunchName = std::move(gameName);
         }
         pageStatus = "Starting game...";
         pageStatusIsError = false;
@@ -1489,21 +1517,21 @@ static int RunApp()
             {
                 if (!chatInput.empty())
                 {
-                    // TODO: also send to the server once we hook up ApiClient (POST /api/v1/messages)
                     const KlyroUser& me = api.CurrentUser();
-                    std::string text = (me.displayName.empty() ? std::string("GUEST") : me.displayName) +
-                                       ": " + chatInput;
-                    bool firstLine = true;
-                    while (!text.empty())
+                    if (activeGameId > 0)
                     {
-                        size_t take = std::min(text.size(), chatLineChars);
-                        chatLog.push_back((firstLine ? "" : "  ") + text.substr(0, take));
-                        text.erase(0, take);
-                        firstLine = false;
+                        const ApiResult result = api.SendChatMessage(
+                            chatInput,
+                            "proximity:" + std::to_string(activeGameId));
+                        if (!result.ok)
+                        {
+                            chatLog.push_back("Proximity chat: " + result.message);
+                            chatShowTimer = 8.0f;
+                        }
                     }
-                    if (chatLog.size() > 100)
+                    else
                     {
-                        chatLog.erase(chatLog.begin(), chatLog.begin() + (chatLog.size() - 100));
+                        chatLog.push_back("Proximity chat is only available in a game");
                     }
                     chatShowTimer = 8.0f;
                 }
@@ -1991,10 +2019,45 @@ static int RunApp()
         }
 
         std::string multiplayerNotice;
+        nlohmann::json incomingProximityMessages = nlohmann::json::array();
         {
             std::lock_guard<std::mutex> lock(multiplayerMutex);
             multiplayerNotice = std::move(multiplayerError);
             multiplayerError.clear();
+            incomingProximityMessages = proximityMessages;
+        }
+        if (incomingProximityMessages.is_array())
+        {
+            for (const nlohmann::json& message : incomingProximityMessages)
+            {
+                if (!message.is_object() ||
+                    !message.contains("id") || !message["id"].is_number_integer() ||
+                    !message.contains("body") || !message["body"].is_string())
+                    continue;
+
+                const long long messageId = message["id"].get<long long>();
+                if (proximityMessageIds.find(messageId) != proximityMessageIds.end())
+                    continue;
+                proximityMessageIds.insert(messageId);
+
+                const std::string senderName =
+                    message.value("senderName", std::string("Player"));
+                std::string text = "[" + senderName + "]: " +
+                                   message["body"].get<std::string>();
+                bool firstLine = true;
+                while (!text.empty())
+                {
+                    const size_t take = std::min(text.size(), chatLineChars);
+                    chatLog.push_back((firstLine ? "" : "  ") +
+                                      text.substr(0, take));
+                    text.erase(0, take);
+                    firstLine = false;
+                }
+                if (chatLog.size() > 100)
+                    chatLog.erase(chatLog.begin(), chatLog.begin() +
+                                   (chatLog.size() - 100));
+                chatShowTimer = 8.0f;
+            }
         }
         if (!multiplayerNotice.empty())
         {
@@ -3365,6 +3428,68 @@ static int RunApp()
 
         // --- The in-game overlay, on top of everything ---
         hud.Begin(screenWidth, screenHeight);
+        if (gameLaunchPending)
+        {
+            std::string loadingName;
+            std::string loadingStage;
+            {
+                std::lock_guard<std::mutex> lock(gameLaunchMutex);
+                loadingName = gameLaunchName.empty() ? "Game" : gameLaunchName;
+                loadingStage = gameLaunchStage;
+            }
+
+            const float uiScale = static_cast<float>(screenHeight) / 720.0f;
+            const float cardW = std::min(560.0f * uiScale,
+                                         static_cast<float>(screenWidth) - 48.0f * uiScale);
+            const float cardH = 210.0f * uiScale;
+            const float cardX = static_cast<float>(screenWidth) * 0.5f - cardW * 0.5f;
+            const float cardY = static_cast<float>(screenHeight) * 0.5f - cardH * 0.5f;
+            const glm::vec3 blue(0.20f, 0.48f, 0.92f);
+            const glm::vec3 dark(0.055f, 0.065f, 0.085f);
+
+            hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                     static_cast<float>(screenHeight), dark, 0.96f);
+            hud.Rect(cardX, cardY, cardW, cardH, glm::vec3(0.11f, 0.13f, 0.17f),
+                     0.98f, 18.0f * uiScale);
+            hud.Rect(cardX, cardY, 7.0f * uiScale, cardH, blue,
+                     1.0f, 18.0f * uiScale);
+
+            hud.DrawTextCentered("KLYRO",
+                                 static_cast<float>(screenWidth) * 0.5f,
+                                 cardY + 24.0f * uiScale, 30.0f * uiScale,
+                                 glm::vec3(1.0f));
+            hud.DrawTextCentered(loadingName,
+                                 static_cast<float>(screenWidth) * 0.5f,
+                                 cardY + 66.0f * uiScale, 21.0f * uiScale,
+                                 glm::vec3(0.78f, 0.84f, 0.92f));
+            hud.DrawTextCentered(loadingStage.empty() ? "Starting game..." : loadingStage,
+                                 static_cast<float>(screenWidth) * 0.5f,
+                                 cardY + 104.0f * uiScale, 16.0f * uiScale,
+                                 glm::vec3(0.92f));
+
+            float progress = 0.15f;
+            if (loadingStage.find("Loading Studio") != std::string::npos)
+                progress = 0.30f;
+            else if (loadingStage.find("Joining") != std::string::npos)
+                progress = 0.62f;
+            else if (loadingStage.find("anti-cheat") != std::string::npos)
+                progress = 0.88f;
+
+            const float barW = cardW - 64.0f * uiScale;
+            const float barX = cardX + 32.0f * uiScale;
+            const float barY = cardY + cardH - 50.0f * uiScale;
+            hud.Rect(barX, barY, barW, 9.0f * uiScale,
+                     glm::vec3(0.055f, 0.070f, 0.095f), 1.0f,
+                     4.0f * uiScale);
+            hud.Rect(barX, barY, barW * progress, 9.0f * uiScale,
+                     blue, 1.0f, 4.0f * uiScale);
+
+            const float pulse = 0.70f + 0.30f * std::sin(static_cast<float>(now) * 4.5f);
+            hud.Rect(cardX + cardW - 42.0f * uiScale,
+                     cardY + cardH - 82.0f * uiScale,
+                     10.0f * uiScale, 10.0f * uiScale,
+                     blue, pulse, 5.0f * uiScale);
+        }
         if (!homeScreen)
         {
             if (blockSandboxMode)
@@ -3756,7 +3881,7 @@ static int RunApp()
                     hud.Rect(chatX, inputY, chatW, chatInputH, glm::vec3(0.12f, 0.14f, 0.18f), 0.9f);
                     if (chatInput.empty())
                     {
-                        hud.DrawText("TYPE A MESSAGE AND PRESS ENTER", chatX + 10.0f * ui,
+                        hud.DrawText("PROXIMITY CHAT (30 UNITS) - PRESS ENTER", chatX + 10.0f * ui,
                                      inputY + (chatInputH - 13.0f * ui) * 0.5f, 13.0f * ui, glm::vec3(0.55f));
                     }
                     else
