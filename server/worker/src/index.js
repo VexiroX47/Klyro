@@ -974,7 +974,8 @@ export default {
         }
         const channel = body.channel || "global";
         if (channel.length > 100 ||
-            (channel !== "global" && channel !== "direct" && !channel.startsWith("group:"))) {
+            (channel !== "global" && channel !== "direct" &&
+             !channel.startsWith("group:") && !channel.startsWith("proximity:"))) {
           return error(400, "Invalid channel");
         }
         let recipientId = null;
@@ -999,6 +1000,15 @@ export default {
           ).bind(groupId, auth.id).first();
           if (!member) return error(403, "Not a group member");
         }
+        if (channel.startsWith("proximity:")) {
+          const gameId = Number(channel.slice(10));
+          if (!Number.isInteger(gameId) || gameId <= 0) return error(400, "Invalid channel");
+          const activeSince = activeGameSince();
+          const member = await env.DB.prepare(
+            "SELECT 1 FROM game_players WHERE game_id = ? AND user_id = ? AND last_seen_at >= ?",
+          ).bind(gameId, auth.id, activeSince).first();
+          if (!member) return error(403, "Join the game server before using proximity chat");
+        }
         const createdAt = nowIso();
         const result = await env.DB.prepare(
           "INSERT INTO messages(sender_id, recipient_id, channel, body, created_at) VALUES(?, ?, ?, ?, ?)",
@@ -1006,7 +1016,8 @@ export default {
         return success({ id: result.meta.last_row_id, createdAt }, 201);
       }
       const channel = url.searchParams.get("channel") || "global";
-      if (channel !== "global" && channel !== "direct" && !channel.startsWith("group:")) {
+      if (channel !== "global" && channel !== "direct" &&
+          !channel.startsWith("group:") && !channel.startsWith("proximity:")) {
         return error(400, "Invalid channel");
       }
       if (channel.startsWith("group:")) {
@@ -1015,6 +1026,40 @@ export default {
           "SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
         ).bind(groupId, auth.id).first();
         if (!member) return error(403, "Not a group member");
+      }
+      if (channel.startsWith("proximity:")) {
+        const gameId = Number(channel.slice(10));
+        if (!Number.isInteger(gameId) || gameId <= 0) return error(400, "Invalid channel");
+        const activeSince = activeGameSince();
+        const receiver = await env.DB.prepare(
+        "SELECT x, y, z FROM game_players WHERE game_id = ? AND user_id = ? AND last_seen_at >= ?",
+        ).bind(gameId, auth.id, activeSince).first();
+        if (!receiver) return error(403, "Join the game server before using proximity chat");
+
+        const result = await env.DB.prepare(
+        "SELECT m.id, m.sender_id, u.display_name AS sender_name, m.recipient_id, m.channel, m.body, m.created_at, " +
+        "gp.x, gp.y, gp.z FROM messages m " +
+        "JOIN users u ON u.id = m.sender_id " +
+        "LEFT JOIN game_players gp ON gp.game_id = ? AND gp.user_id = m.sender_id " +
+        "WHERE m.channel = ? ORDER BY m.id DESC LIMIT 100",
+        ).bind(gameId, channel).all();
+        const proximityRadius = 30;
+        const messages = result.results
+        .filter((row) => row.x != null &&
+          Math.sqrt((row.x - receiver.x) ** 2 +
+                    (row.y - receiver.y) ** 2 +
+                    (row.z - receiver.z) ** 2) <= proximityRadius)
+        .reverse()
+        .map((row) => ({
+          id: row.id,
+          senderId: row.sender_id,
+          senderName: row.sender_name,
+          recipientId: row.recipient_id,
+          channel: row.channel,
+          body: row.body,
+          createdAt: row.created_at,
+        }));
+        return success({ messages });
       }
       const result = await env.DB.prepare(
         "SELECT m.id, m.sender_id, u.username AS sender_name, m.recipient_id, m.channel, m.body, m.created_at " +
