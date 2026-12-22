@@ -4,13 +4,22 @@ uniform vec3 color;
 uniform float alpha;
 uniform vec3 rectSize;
 uniform float radius;
+uniform int textMode;
+uniform sampler2D fontAtlas;
 
 in vec2 vLocal;
+in vec2 vUV;
 
 out vec4 FragColor;
 
 void main()
 {
+    if (textMode != 0)
+    {
+        FragColor = vec4(color, alpha * texture(fontAtlas, vUV).r);
+        return;
+    }
+
     float a = alpha;
     if (radius > 0.0)
     {

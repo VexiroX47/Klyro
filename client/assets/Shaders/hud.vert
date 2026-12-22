@@ -1,16 +1,32 @@
 #version 330 core
 
 layout(location = 0) in vec2 aPosition;
+layout(location = 1) in vec2 aTexCoord;
 
 uniform vec3 screenSize;
 uniform vec3 rectPos;
 uniform vec3 rectSize;
 uniform float rectRotation;
+uniform int textMode;
 
 out vec2 vLocal;
+out vec2 vUV;
 
 void main()
 {
+    if (textMode != 0)
+    {
+        vLocal = vec2(0.0);
+        vUV = aTexCoord;
+        vec2 clip = vec2(
+            aPosition.x / screenSize.x * 2.0 - 1.0,
+            1.0 - aPosition.y / screenSize.y * 2.0
+        );
+        gl_Position = vec4(clip, 0.0, 1.0);
+        return;
+    }
+
+    vUV = vec2(0.0);
     vLocal = aPosition * rectSize.xy;
     vec2 offset = vLocal - rectSize.xy * 0.5;
     float c = cos(rectRotation);
