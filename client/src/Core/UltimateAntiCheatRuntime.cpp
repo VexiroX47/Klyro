@@ -86,12 +86,12 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
 #else
         const bool enableAntiDebugging = false;
 #endif
-        Settings settings(
+        m_settings = std::make_unique<Settings>(
             "", 0, false, false, false, false, enableAntiDebugging,
             true, true, false, false, false, L"", std::move(allowedParents),
             false, "");
 
-        m_antiCheat = std::make_unique<AntiCheat>(&settings);
+        m_antiCheat = std::make_unique<AntiCheat>(m_settings.get());
         if (reportDeviceIdentifier)
             ReportDeviceIdentifier();
         m_reportThread = std::thread(&UltimateAntiCheatRuntime::ReportLoop, this);
@@ -122,6 +122,7 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
             m_antiCheat->Destroy();
             m_antiCheat.reset();
         }
+        m_settings.reset();
         EvidenceLocker::SetDetectionCallback(nullptr);
         s_activeRuntime.store(nullptr);
         m_running.store(false, std::memory_order_release);
@@ -181,6 +182,7 @@ void UltimateAntiCheatRuntime::Stop()
         }
         m_antiCheat.reset();
     }
+    m_settings.reset();
 #endif
 }
 

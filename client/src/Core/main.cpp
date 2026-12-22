@@ -459,6 +459,8 @@ static int RunApp()
     bool gameLaunchPending = false;
     bool gameLaunchComplete = false;
     bool gameLaunchSucceeded = false;
+    std::string gameLaunchStage;
+    std::chrono::steady_clock::time_point gameLaunchStageStartedAt{};
     std::string gameLaunchError;
     std::string gameLaunchGenre;
     nlohmann::json gameLaunchResponse = nlohmann::json::object();
@@ -621,6 +623,13 @@ static int RunApp()
         return true;
     };
 
+    auto setGameLaunchStage = [&](std::string stage)
+    {
+        std::lock_guard<std::mutex> lock(gameLaunchMutex);
+        gameLaunchStage = std::move(stage);
+        gameLaunchStageStartedAt = std::chrono::steady_clock::now();
+    };
+
     auto launchGame = [&](long long gameId, bool includeDeviceIdentifier)
     {
         if (gameLaunchPending)
@@ -644,6 +653,9 @@ static int RunApp()
         }
         pageStatus = "Starting game...";
         pageStatusIsError = false;
+        setGameLaunchStage(genre == "Studio"
+            ? "Loading Studio project and validating script..."
+            : "Joining game server...");
         try
         {
             gameLaunchThread = std::thread([&, gameId, genre, includeDeviceIdentifier]()
@@ -657,6 +669,7 @@ static int RunApp()
                 {
                     if (genre == "Studio")
                     {
+                        setGameLaunchStage("Loading Studio project and validating script...");
                         const ApiResult projectResult = api.FetchGameProject(gameId);
                         if (!projectResult.ok)
                         {
@@ -690,6 +703,7 @@ static int RunApp()
 
                     if (error.empty())
                     {
+                        setGameLaunchStage("Joining game server...");
                         const ApiResult joinResult = api.JoinGame(gameId);
                         joined = joinResult.ok;
                         if (!joinResult.ok)
@@ -707,9 +721,12 @@ static int RunApp()
                             joinResponse = joinResult.data;
                         }
                     }
-                    if (error.empty() &&
-                        !antiCheat.Start(gameId, includeDeviceIdentifier, error))
-                        error = "Anti-cheat could not start: " + error;
+                    if (error.empty())
+                    {
+                        setGameLaunchStage("Starting anti-cheat protection...");
+                        if (!antiCheat.Start(gameId, includeDeviceIdentifier, error))
+                            error = "Anti-cheat could not start: " + error;
+                    }
                     succeeded = error.empty();
                 }
                 catch (const std::exception& failure)
@@ -730,6 +747,7 @@ static int RunApp()
                 gameLaunchProject = std::move(projectResponse);
                 gameLaunchGameId = gameId;
                 gameLaunchGenre = genre;
+                gameLaunchStage.clear();
                 gameLaunchComplete = true;
             });
         }
@@ -1113,6 +1131,30 @@ static int RunApp()
         nlohmann::json launchResponse = nlohmann::json::object();
         nlohmann::json launchProject = nlohmann::json::object();
         long long launchGameId = 0;
+        if (gameLaunchPending)
+        {
+            std::string stage;
+            std::chrono::steady_clock::time_point stageStartedAt;
+            {
+                std::lock_guard<std::mutex> lock(gameLaunchMutex);
+                stage = gameLaunchStage;
+                stageStartedAt = gameLaunchStageStartedAt;
+            }
+            if (!stage.empty())
+            {
+                pageStatus = stage;
+                if (std::chrono::steady_clock::now() - stageStartedAt >=
+                    std::chrono::seconds(30))
+                {
+                    pageStatus += " Still waiting; launch is blocked until this finishes.";
+                    pageStatusIsError = true;
+                }
+                else
+                {
+                    pageStatusIsError = false;
+                }
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(gameLaunchMutex);
             if (gameLaunchComplete)
@@ -1166,6 +1208,8 @@ static int RunApp()
                 }
                 else
                 {
+                    pageStatus.clear();
+                    pageStatusIsError = false;
                     activeGameId = launchGameId;
                     activeGameGenre = launchGenre;
                     enterGame(spawn);

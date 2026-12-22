@@ -19,6 +19,10 @@
 #include <utility>
 #endif
 
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+class Settings;
+#endif
+
 namespace klyro
 {
 class UltimateAntiCheatRuntime
@@ -55,6 +59,7 @@ private:
     std::thread m_reportThread;
     bool m_stopReporter = false;
     long long m_gameId = 0;
+    std::unique_ptr<Settings> m_settings;
     std::unique_ptr<AntiCheat> m_antiCheat;
 #endif
 };
