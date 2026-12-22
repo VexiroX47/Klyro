@@ -5,10 +5,19 @@ layout(location = 0) in vec2 aPosition;
 uniform vec3 screenSize;
 uniform vec3 rectPos;
 uniform vec3 rectSize;
+uniform float rectRotation;
+
+out vec2 vLocal;
 
 void main()
 {
-    vec2 pixel = rectPos.xy + aPosition * rectSize.xy;
+    vLocal = aPosition * rectSize.xy;
+    vec2 offset = vLocal - rectSize.xy * 0.5;
+    float c = cos(rectRotation);
+    float s = sin(rectRotation);
+    vec2 rotated = vec2(offset.x * c - offset.y * s,
+                        offset.x * s + offset.y * c);
+    vec2 pixel = rectPos.xy + rectSize.xy * 0.5 + rotated;
     vec2 clip = vec2(
         pixel.x / screenSize.x * 2.0 - 1.0,
         1.0 - pixel.y / screenSize.y * 2.0

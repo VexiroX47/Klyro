@@ -1761,18 +1761,62 @@ static int RunApp()
             mousePressed = false;
         }
 
-        const float topbarHeight = 64.0f;
-        const float sidebarWidth = 190.0f;
-        const float contentMargin = 28.0f;
-        const float cardGap = 18.0f;
-        const float cardHeight = 170.0f;
+        const float topbarHeight = 66.0f * ui;
+        const float sidebarWidth = std::min(
+            236.0f * ui, static_cast<float>(screenWidth) * 0.28f);
+        const float contentMargin = 26.0f * ui;
+        const float cardGap = 16.0f * ui;
         const float contentWidth = std::max(300.0f,
                                             static_cast<float>(screenWidth) - sidebarWidth - contentMargin * 2.0f);
-        int cardColumns = std::clamp(static_cast<int>((contentWidth + cardGap) / (220.0f + cardGap)),
-                                     1, 4);
-        const float cardWidth = (contentWidth - cardGap * (cardColumns - 1)) / cardColumns;
         const float cardStartX = sidebarWidth + contentMargin;
-        const float cardStartY = 180.0f;
+        const char* sidebarLabels[] = {
+            "Overview", "Marketplace", "Create game", "Studio", "Profile",
+            "Messages", "Friends", "Avatar", "Inventory", "Groups",
+        };
+        const int sidebarPages[] = {0, 5, 9, 10, 1, 2, 3, 4, 5, 6};
+        const int sidebarCount = static_cast<int>(
+            sizeof(sidebarLabels) / sizeof(sidebarLabels[0]));
+        const float sidebarNavStartY = topbarHeight + 26.0f * ui;
+        const float sidebarRowStep = 42.0f * ui;
+        auto sidebarRowY = [&](int index)
+        {
+            return sidebarNavStartY + static_cast<float>(index) * sidebarRowStep;
+        };
+        const float dashboardStatsY = topbarHeight + 24.0f * ui;
+        const int dashboardMetricColumns = contentWidth < 760.0f * ui ? 2 : 4;
+        const float dashboardMetricGap = 14.0f * ui;
+        const float dashboardMetricWidth =
+            (contentWidth - dashboardMetricGap * (dashboardMetricColumns - 1)) /
+            dashboardMetricColumns;
+        const float dashboardMetricHeight = 110.0f * ui;
+        const int dashboardMetricRows =
+            (4 + dashboardMetricColumns - 1) / dashboardMetricColumns;
+        const float dashboardChartY = dashboardStatsY +
+            dashboardMetricRows * dashboardMetricHeight +
+            (dashboardMetricRows - 1) * dashboardMetricGap + 18.0f * ui;
+        const float dashboardLowerHeight = 156.0f * ui;
+        const float dashboardChartHeight = std::max(
+            184.0f * ui,
+            std::min(300.0f * ui,
+                     static_cast<float>(screenHeight) - dashboardChartY -
+                         dashboardLowerHeight - 3.0f * cardGap));
+        const float dashboardLowerY = dashboardChartY + dashboardChartHeight + cardGap;
+        const float dashboardActualLowerHeight = std::max(
+            120.0f * ui, static_cast<float>(screenHeight) - dashboardLowerY -
+                             contentMargin);
+        const float dashboardMainWidth = (contentWidth - cardGap) * 0.66f;
+        const float dashboardSideX = cardStartX + dashboardMainWidth + cardGap;
+        const float dashboardSideWidth = contentWidth - dashboardMainWidth - cardGap;
+        const float dashboardRecentWidth = (contentWidth - cardGap) * 0.58f;
+        const float dashboardGenreX = cardStartX + dashboardRecentWidth + cardGap;
+        const float dashboardGenreWidth = contentWidth - dashboardRecentWidth - cardGap;
+        const float dashboardRowY = dashboardLowerY + 46.0f * ui;
+        const float dashboardRowHeight = 30.0f * ui;
+        const int dashboardVisibleGames = std::max(
+            1, static_cast<int>((dashboardActualLowerHeight - 62.0f * ui) /
+                                dashboardRowHeight));
+        const float avatarButtonX = static_cast<float>(screenWidth) - 54.0f * ui;
+        const float notificationButtonX = avatarButtonX - 54.0f * ui;
         const float studioToolbarX = cardStartX + 16.0f;
         const float studioToolbarY = 145.0f;
         const float studioToolbarGap = 8.0f;
@@ -1827,6 +1871,55 @@ static int RunApp()
             glm::vec3(0.62f, 0.42f, 0.78f),
             glm::vec3(0.36f, 0.78f, 0.58f),
         };
+        std::vector<const KlyroGame*> dashboardGames;
+        std::vector<long long> dashboardCreatorIds;
+        std::vector<std::pair<std::string, int>> dashboardGenres;
+        long long dashboardTotalVisits = 0;
+        long long dashboardTotalPlayers = 0;
+        for (const auto& game : api.Games())
+        {
+            dashboardGames.push_back(&game);
+            dashboardTotalVisits += std::max(0LL, game.visits);
+            dashboardTotalPlayers += std::max(0LL, game.playing);
+            if (game.ownerId > 0 &&
+                std::find(dashboardCreatorIds.begin(), dashboardCreatorIds.end(),
+                          game.ownerId) == dashboardCreatorIds.end())
+                dashboardCreatorIds.push_back(game.ownerId);
+
+            const std::string genre = game.genre.empty() ? "Other" : game.genre;
+            auto genreEntry = std::find_if(
+                dashboardGenres.begin(), dashboardGenres.end(),
+                [&](const auto& entry) { return entry.first == genre; });
+            if (genreEntry == dashboardGenres.end())
+                dashboardGenres.emplace_back(genre, 1);
+            else
+                ++genreEntry->second;
+        }
+        std::stable_sort(
+            dashboardGames.begin(), dashboardGames.end(),
+            [](const KlyroGame* lhs, const KlyroGame* rhs)
+            {
+                if (lhs->visits != rhs->visits)
+                    return lhs->visits > rhs->visits;
+                return lhs->name < rhs->name;
+            });
+        std::vector<const KlyroGame*> dashboardLiveGames = dashboardGames;
+        std::stable_sort(
+            dashboardLiveGames.begin(), dashboardLiveGames.end(),
+            [](const KlyroGame* lhs, const KlyroGame* rhs)
+            {
+                if (lhs->playing != rhs->playing)
+                    return lhs->playing > rhs->playing;
+                return lhs->name < rhs->name;
+            });
+        std::stable_sort(
+            dashboardGenres.begin(), dashboardGenres.end(),
+            [](const auto& lhs, const auto& rhs)
+            {
+                if (lhs.second != rhs.second)
+                    return lhs.second > rhs.second;
+                return lhs.first < rhs.first;
+            });
 
 #ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
         if (showDeviceConsent && mousePressed)
@@ -1864,48 +1957,42 @@ static int RunApp()
 
         if (!authScreen && homeScreen && mousePressed)
         {
-            if (mousePosition.y >= 16.0f && mousePosition.y <= 48.0f)
+            if (mousePosition.y >= 12.0f * ui && mousePosition.y <= 54.0f * ui)
             {
-                if (mousePosition.x >= 220.0f && mousePosition.x <= 300.0f)
+                if (mousePosition.x >= avatarButtonX &&
+                    mousePosition.x <= avatarButtonX + 40.0f * ui)
                 {
-                    activePage = 0;
-                    pageStatus.clear();
-                    pageTextField = -1;
-                }
-                else if (mousePosition.x >= 340.0f && mousePosition.x <= 470.0f)
-                {
-                    activePage = 5;
-                    marketplaceSelected = true;
+                    activePage = 1;
                     pageTextField = -1;
                     refreshPage();
                 }
-                else if (mousePosition.x >= 500.0f && mousePosition.x <= 575.0f)
+                else if (mousePosition.x >= notificationButtonX &&
+                         mousePosition.x <= notificationButtonX + 34.0f * ui)
                 {
-                    activePage = 9;
+                    activePage = 2;
                     pageTextField = -1;
-                }
-                else if (mousePosition.x >= 590.0f && mousePosition.x <= 670.0f)
-                {
-                    activePage = 10;
-                    pageTextField = -1;
-                    pageStatus.clear();
+                    refreshPage();
                 }
             }
 
-            const char* sidebarLabels[] = {
-                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY",
-                "GROUPS", "STUDIO"
-            };
-            for (int i = 0; i < 8; ++i)
+            for (int i = 0; i < sidebarCount; ++i)
             {
-                float rowY = topbarHeight + 26.0f + i * 54.0f;
-                if (mousePosition.x >= 12.0f && mousePosition.x <= sidebarWidth - 12.0f &&
-                    mousePosition.y >= rowY - 8.0f &&
-                    mousePosition.y <= rowY + 30.0f)
+                const float rowY = sidebarRowY(i);
+                if (mousePosition.x >= 10.0f * ui &&
+                    mousePosition.x <= sidebarWidth - 10.0f * ui &&
+                    mousePosition.y >= rowY - 6.0f * ui &&
+                    mousePosition.y <= rowY + 32.0f * ui)
                 {
-                    activePage = i == 0 ? 0 : i == 7 ? 10 : i;
+                    activePage = sidebarPages[i];
                     pageTextField = -1;
-                    if (i == 5) marketplaceSelected = false;
+                    if (i == 1)
+                        marketplaceSelected = true;
+                    else if (i == 8)
+                        marketplaceSelected = false;
+                    if (activePage == 0)
+                        pageStatus.clear();
+                    if (activePage == 10)
+                        pageStatus.clear();
                     refreshPage();
                 }
             }
@@ -2710,16 +2797,19 @@ static int RunApp()
 
             if (activePage == 0)
             {
-            for (int i = 0; i < 8 && i < static_cast<int>(api.Games().size()); ++i)
-            {
-                int column = i % cardColumns;
-                int row = i / cardColumns;
-                float cardX = cardStartX + column * (cardWidth + cardGap);
-                float cardY = cardStartY + row * (cardHeight + cardGap);
-                if (mousePosition.x >= cardX && mousePosition.x <= cardX + cardWidth &&
-                    mousePosition.y >= cardY && mousePosition.y <= cardY + cardHeight)
+                const size_t visibleGameCount = std::min(
+                    static_cast<size_t>(dashboardVisibleGames), dashboardGames.size());
+                for (size_t i = 0; i < visibleGameCount; ++i)
                 {
-                    const long long launchedGameId = api.Games()[i].id;
+                    const float rowY = dashboardRowY + static_cast<float>(i) *
+                        dashboardRowHeight;
+                    if (mousePosition.x < cardStartX + 12.0f * ui ||
+                        mousePosition.x > cardStartX + dashboardRecentWidth ||
+                        mousePosition.y < rowY ||
+                        mousePosition.y > rowY + dashboardRowHeight - 4.0f * ui)
+                        continue;
+
+                    const long long launchedGameId = dashboardGames[i]->id;
 #ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
                     if (!deviceConsentDecided)
                     {
@@ -2737,9 +2827,8 @@ static int RunApp()
 #endif
                     );
                     mousePressed = false;
-                    break;                 // (the mouse is captured at the top of the next frame)
+                    break;
                 }
-            }
             }
         }
 
@@ -3208,42 +3297,49 @@ static int RunApp()
             const float fieldWidth = panelWidth - 120.0f;
 
             hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
-                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.055f, 0.09f), 1.0f);
-            hud.Rect(panelX, panelY, panelWidth, panelHeight,
-                     glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
+                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.047f, 0.071f), 1.0f);
+            hud.Panel(panelX, panelY, panelWidth, panelHeight,
+                      glm::vec3(0.075f, 0.094f, 0.132f), 16.0f);
             hud.DrawTextCentered("KLYRO", screenWidth * 0.5f, panelY + 28.0f, 34.0f,
-                                 glm::vec3(0.55f, 0.70f, 1.0f));
+                                 glm::vec3(0.57f, 0.72f, 1.0f));
             hud.DrawTextCentered(signupMode ? "CREATE ACCOUNT" : "SIGN IN",
                                  screenWidth * 0.5f, panelY + 74.0f, 18.0f,
-                                 glm::vec3(0.90f));
+                                 glm::vec3(0.91f, 0.93f, 0.97f));
+            if (!signupMode)
+                hud.DrawTextCentered("Build, play, and explore together",
+                                     screenWidth * 0.5f, panelY + 106.0f, 12.0f,
+                                     glm::vec3(0.55f, 0.62f, 0.73f));
 
             if (signupMode)
             {
-                hud.Rect(fieldX, panelY + 90.0f, fieldWidth, 40.0f,
-                         activeTextField == 2 ? glm::vec3(0.18f, 0.22f, 0.31f) :
-                                                glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                hud.Panel(fieldX, panelY + 90.0f, fieldWidth, 40.0f,
+                          activeTextField == 2 ? glm::vec3(0.12f, 0.16f, 0.23f) :
+                                                 glm::vec3(0.045f, 0.061f, 0.09f), 8.0f);
                 hud.DrawText(signupDisplayName.empty() ? "DISPLAY NAME" : signupDisplayName,
                              fieldX + 14.0f, panelY + 101.0f, 16.0f,
-                             signupDisplayName.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+                             signupDisplayName.empty() ? glm::vec3(0.55f, 0.62f, 0.73f) :
+                                                         glm::vec3(0.94f, 0.96f, 1.0f));
             }
 
-            hud.Rect(fieldX, panelY + 150.0f, fieldWidth, 40.0f,
-                     activeTextField == 0 ? glm::vec3(0.18f, 0.22f, 0.31f) :
-                                            glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+            hud.Panel(fieldX, panelY + 150.0f, fieldWidth, 40.0f,
+                      activeTextField == 0 ? glm::vec3(0.12f, 0.16f, 0.23f) :
+                                             glm::vec3(0.045f, 0.061f, 0.09f), 8.0f);
             hud.DrawText(loginUsername.empty() ? "USERNAME" : loginUsername,
                          fieldX + 14.0f, panelY + 161.0f, 16.0f,
-                         loginUsername.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+                         loginUsername.empty() ? glm::vec3(0.55f, 0.62f, 0.73f) :
+                                                 glm::vec3(0.94f, 0.96f, 1.0f));
 
-            hud.Rect(fieldX, panelY + 210.0f, fieldWidth, 40.0f,
-                     activeTextField == 1 ? glm::vec3(0.18f, 0.22f, 0.31f) :
-                                            glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+            hud.Panel(fieldX, panelY + 210.0f, fieldWidth, 40.0f,
+                      activeTextField == 1 ? glm::vec3(0.12f, 0.16f, 0.23f) :
+                                             glm::vec3(0.045f, 0.061f, 0.09f), 8.0f);
             std::string passwordText(loginPassword.size(), '*');
             hud.DrawText(loginPassword.empty() ? "PASSWORD" : passwordText,
                          fieldX + 14.0f, panelY + 221.0f, 16.0f,
-                         loginPassword.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
+                         loginPassword.empty() ? glm::vec3(0.55f, 0.62f, 0.73f) :
+                                                 glm::vec3(0.94f, 0.96f, 1.0f));
 
-            hud.Rect(fieldX, panelY + panelHeight - 92.0f, fieldWidth, 40.0f,
-                     glm::vec3(0.24f, 0.42f, 0.82f), 1.0f);
+            hud.Panel(fieldX, panelY + panelHeight - 92.0f, fieldWidth, 40.0f,
+                      glm::vec3(0.24f, 0.42f, 0.82f), 8.0f);
             hud.DrawTextCentered(signupMode ? "CREATE ACCOUNT" : "SIGN IN",
                                  panelX + panelWidth * 0.5f,
                                  panelY + panelHeight - 81.0f, 16.0f,
@@ -3251,9 +3347,9 @@ static int RunApp()
             if (!authStatus.empty())
             {
                 const float statusY = panelY + 264.0f;
-                hud.Rect(fieldX, statusY, fieldWidth, 24.0f,
-                         authStatusIsError ? glm::vec3(0.28f, 0.09f, 0.09f) :
-                                             glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                hud.Panel(fieldX, statusY, fieldWidth, 24.0f,
+                          authStatusIsError ? glm::vec3(0.28f, 0.09f, 0.09f) :
+                                              glm::vec3(0.045f, 0.061f, 0.09f), 6.0f);
                 hud.DrawTextCentered(authStatus, panelX + panelWidth * 0.5f,
                                      statusY + 5.0f, 12.0f,
                                      authStatusIsError ? glm::vec3(1.0f, 0.55f, 0.50f) :
@@ -3263,113 +3359,339 @@ static int RunApp()
                                               "New to Klyro? CREATE ACCOUNT",
                                  panelX + panelWidth * 0.5f,
                                  panelY + panelHeight - 31.0f, 12.0f,
-                                 glm::vec3(0.68f));
+                                 glm::vec3(0.62f, 0.69f, 0.79f));
         }
         else
         {
             hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
-                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.055f, 0.09f), 1.0f);
+                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.047f, 0.071f), 1.0f);
 
             hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth), topbarHeight,
-                     glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
-            hud.Rect(0.0f, 0.0f, sidebarWidth, topbarHeight,
-                     glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
+                     glm::vec3(0.055f, 0.071f, 0.103f), 1.0f);
+            hud.Rect(0.0f, topbarHeight - 1.0f, static_cast<float>(screenWidth),
+                     1.0f, glm::vec3(0.12f, 0.15f, 0.20f));
 
-            hud.DrawText("KLYRO", 28.0f, 18.0f, 28.0f,
-                         glm::vec3(0.55f, 0.70f, 1.0f));
+            hud.Panel(18.0f * ui, 11.0f * ui, 42.0f * ui, 42.0f * ui,
+                      glm::vec3(0.23f, 0.38f, 0.72f), 10.0f * ui);
+            hud.DrawTextCentered("K", 39.0f * ui, 19.0f * ui, 23.0f * ui,
+                                 glm::vec3(1.0f));
+            hud.DrawText("KLYRO", 70.0f * ui, 19.0f * ui, 22.0f * ui,
+                         glm::vec3(0.94f, 0.96f, 1.0f));
 
-            hud.DrawText("DISCOVER", 220.0f, 24.0f, 16.0f,
-                         glm::vec3(0.95f));
-            hud.DrawText("MARKETPLACE", 340.0f, 24.0f, 16.0f,
-                         glm::vec3(0.72f));
-            hud.DrawText("CREATE", 500.0f, 24.0f, 16.0f,
-                         glm::vec3(0.72f));
-            hud.DrawText("STUDIO", 590.0f, 24.0f, 16.0f,
-                         activePage == 10 ? glm::vec3(0.95f) : glm::vec3(0.72f));
-            hud.DrawText("GUEST", screenWidth - 150.0f, 24.0f, 16.0f,
-                         glm::vec3(0.95f));
-            if (activePage == 0)
-                hud.Rect(220.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
-            else if ((activePage == 5 && marketplaceSelected) || activePage == 8)
-                hud.Rect(340.0f, 54.0f, 130.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
-            else if (activePage == 9)
-                hud.Rect(500.0f, 54.0f, 70.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
-            else if (activePage == 10)
-                hud.Rect(590.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+            const float searchX = sidebarWidth + 26.0f * ui;
+            const float searchWidth = std::max(
+                150.0f * ui,
+                std::min(460.0f * ui,
+                         static_cast<float>(screenWidth) - searchX -
+                             154.0f * ui));
+            hud.Panel(searchX, 13.0f * ui, searchWidth, 38.0f * ui,
+                      glm::vec3(0.08f, 0.105f, 0.15f), 9.0f * ui);
+            hud.DrawText("Search games, creators, and more", searchX + 14.0f * ui,
+                         25.0f * ui, 13.0f * ui, glm::vec3(0.50f, 0.56f, 0.66f));
+
+            hud.Panel(notificationButtonX, 13.0f * ui, 36.0f * ui, 38.0f * ui,
+                      glm::vec3(0.08f, 0.105f, 0.15f), 9.0f * ui);
+            hud.DrawTextCentered("!", notificationButtonX + 18.0f * ui,
+                                 23.0f * ui, 17.0f * ui,
+                                 glm::vec3(0.72f, 0.78f, 0.88f));
+            hud.Panel(avatarButtonX, 12.0f * ui, 40.0f * ui, 40.0f * ui,
+                      glm::vec3(0.23f, 0.38f, 0.72f), 20.0f * ui);
+            hud.DrawTextCentered("U", avatarButtonX + 20.0f * ui,
+                                 23.0f * ui, 15.0f * ui, glm::vec3(1.0f));
 
             hud.Rect(0.0f, topbarHeight, sidebarWidth,
                      static_cast<float>(screenHeight) - topbarHeight,
-                     glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
-
-            const char* sidebarLabels[] = {
-                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY",
-                "GROUPS", "STUDIO"
-            };
-            for (int i = 0; i < 8; ++i)
+                     glm::vec3(0.045f, 0.061f, 0.09f), 1.0f);
+            hud.DrawText("WORKSPACE", 20.0f * ui, sidebarNavStartY - 15.0f * ui,
+                         10.0f * ui, glm::vec3(0.43f, 0.50f, 0.62f));
+            for (int i = 0; i < sidebarCount; ++i)
             {
-                float rowY = topbarHeight + 26.0f + i * 54.0f;
-                bool selected = (i == 0 && activePage == 0) ||
-                                (i > 0 && i < 7 && activePage == i) ||
-                                (i == 7 && activePage == 10);
+                const float rowY = sidebarRowY(i);
+                bool selected = false;
+                if (i == 0) selected = activePage == 0;
+                else if (i == 1) selected = activePage == 5 && marketplaceSelected;
+                else if (i == 2) selected = activePage == 9;
+                else if (i == 3) selected = activePage == 10;
+                else if (i == 4) selected = activePage == 1;
+                else if (i == 5) selected = activePage == 2;
+                else if (i == 6) selected = activePage == 3;
+                else if (i == 7) selected = activePage == 4;
+                else if (i == 8) selected = activePage == 5 && !marketplaceSelected;
+                else if (i == 9) selected = activePage == 6;
                 if (selected)
-                    hud.Rect(12.0f, rowY - 8.0f, sidebarWidth - 24.0f, 38.0f,
-                             glm::vec3(0.12f, 0.18f, 0.31f), 1.0f);
-                hud.DrawText(sidebarLabels[i], 28.0f, rowY, 16.0f,
-                             selected ? glm::vec3(0.82f, 0.90f, 1.0f) : glm::vec3(0.78f));
+                    hud.Panel(10.0f * ui, rowY - 6.0f * ui,
+                              sidebarWidth - 20.0f * ui, 38.0f * ui,
+                              glm::vec3(0.12f, 0.19f, 0.33f), 8.0f * ui);
+                hud.DrawText(sidebarLabels[i], 24.0f * ui, rowY + 3.0f * ui,
+                             14.0f * ui, selected ? glm::vec3(0.86f, 0.91f, 1.0f) :
+                                                    glm::vec3(0.66f, 0.72f, 0.81f));
             }
 
-            hud.Rect(12.0f, screenHeight - 58.0f, 66.0f, 38.0f,
-                     glm::vec3(0.18f, 0.09f, 0.11f), 1.0f);
-            hud.DrawText("QUIT", 25.0f, screenHeight - 48.0f, 16.0f,
-                         glm::vec3(1.0f, 0.55f, 0.55f));
+            hud.Panel(10.0f * ui, screenHeight - 56.0f * ui,
+                      sidebarWidth - 20.0f * ui, 38.0f * ui,
+                      glm::vec3(0.15f, 0.075f, 0.09f), 8.0f * ui);
+            hud.DrawText("QUIT", 24.0f * ui, screenHeight - 45.0f * ui,
+                         13.0f * ui, glm::vec3(1.0f, 0.60f, 0.57f));
 
             if (activePage == 0)
             {
-                hud.DrawText("HOME", cardStartX, 92.0f, 18.0f,
-                             glm::vec3(0.90f));
+                auto formatMetric = [](long long value)
+                {
+                    std::string text = std::to_string(value);
+                    for (int position = static_cast<int>(text.size()) - 3;
+                         position > 0; position -= 3)
+                        text.insert(static_cast<size_t>(position), ",");
+                    return text;
+                };
+                auto drawRightText = [&](const std::string& text, float rightX,
+                                         float y, float height,
+                                         const glm::vec3& color)
+                {
+                    hud.DrawText(text, rightX - hud.TextWidth(text, height),
+                                 y, height, color);
+                };
+                auto drawMetricCard = [&](int index, const char* title,
+                                          const std::string& value,
+                                          const char* detail,
+                                          const glm::vec3& accent)
+                {
+                    const int column = index % dashboardMetricColumns;
+                    const int row = index / dashboardMetricColumns;
+                    const float x = cardStartX +
+                        column * (dashboardMetricWidth + dashboardMetricGap);
+                    const float y = dashboardStatsY +
+                        row * (dashboardMetricHeight + dashboardMetricGap);
+                    hud.Panel(x, y, dashboardMetricWidth, dashboardMetricHeight,
+                              glm::vec3(0.075f, 0.094f, 0.132f), 12.0f * ui);
+                    hud.Panel(x + 15.0f * ui, y + 16.0f * ui,
+                              4.0f * ui, 21.0f * ui, accent, 2.0f * ui);
+                    hud.DrawText(title, x + 29.0f * ui, y + 16.0f * ui,
+                                 10.0f * ui, glm::vec3(0.56f, 0.63f, 0.73f));
+                    hud.DrawText(value, x + 16.0f * ui, y + 43.0f * ui,
+                                 27.0f * ui, glm::vec3(0.94f, 0.96f, 1.0f));
+                    hud.DrawText(detail, x + 16.0f * ui, y + 82.0f * ui,
+                                 11.0f * ui, accent);
+                };
+                const int creatorCount = static_cast<int>(dashboardCreatorIds.size());
+                drawMetricCard(0, "PUBLISHED GAMES",
+                               formatMetric(static_cast<long long>(api.Games().size())),
+                               "In the Klyro catalog",
+                               glm::vec3(0.48f, 0.66f, 1.0f));
+                drawMetricCard(1, "TOTAL VISITS", formatMetric(dashboardTotalVisits),
+                               "Across published games",
+                               glm::vec3(0.43f, 0.83f, 0.68f));
+                drawMetricCard(2, "PLAYING NOW", formatMetric(dashboardTotalPlayers),
+                               "Current players",
+                               glm::vec3(0.93f, 0.70f, 0.38f));
+                drawMetricCard(3, "CREATORS",
+                               formatMetric(static_cast<long long>(creatorCount)),
+                               "Represented in catalog",
+                               glm::vec3(0.73f, 0.59f, 0.94f));
+
+                hud.Panel(cardStartX, dashboardChartY, dashboardMainWidth,
+                          dashboardChartHeight,
+                          glm::vec3(0.075f, 0.094f, 0.132f), 12.0f * ui);
+                hud.DrawText("CATALOG PERFORMANCE",
+                             cardStartX + 18.0f * ui,
+                             dashboardChartY + 17.0f * ui, 15.0f * ui,
+                             glm::vec3(0.92f, 0.94f, 0.98f));
+                hud.DrawText("Visits by experience",
+                             cardStartX + 18.0f * ui,
+                             dashboardChartY + 39.0f * ui, 11.0f * ui,
+                             glm::vec3(0.54f, 0.61f, 0.71f));
+
+                if (!dashboardGames.empty())
+                {
+                    const float plotLeft = cardStartX + 24.0f * ui;
+                    const float plotTop = dashboardChartY + 73.0f * ui;
+                    const float plotWidth = dashboardMainWidth - 48.0f * ui;
+                    const float plotHeight = dashboardChartHeight - 113.0f * ui;
+                    const size_t chartCount = std::min<size_t>(6, dashboardGames.size());
+                    const float slotWidth = plotWidth / static_cast<float>(chartCount);
+                    const long long maxVisits =
+                        std::max(1LL, dashboardGames.front()->visits);
+                    for (int grid = 0; grid < 3; ++grid)
+                    {
+                        const float gridY = plotTop +
+                            plotHeight * static_cast<float>(grid) / 2.0f;
+                        hud.DrawLine(glm::vec2(plotLeft, gridY),
+                                     glm::vec2(plotLeft + plotWidth, gridY),
+                                     1.0f * ui, glm::vec3(0.16f, 0.19f, 0.25f));
+                    }
+                    for (size_t i = 0; i < chartCount; ++i)
+                    {
+                        const KlyroGame& game = *dashboardGames[i];
+                        const float valueRatio = static_cast<float>(
+                            std::max(0LL, game.visits)) / static_cast<float>(maxVisits);
+                        const float barWidth = std::min(30.0f * ui, slotWidth * 0.48f);
+                        const float barHeight = std::max(3.0f * ui, plotHeight * valueRatio);
+                        const float barX = plotLeft + slotWidth * (i + 0.5f) -
+                                           barWidth * 0.5f;
+                        const float barY = plotTop + plotHeight - barHeight;
+                        const glm::vec3 color =
+                            gameColors[i % (sizeof(gameColors) / sizeof(gameColors[0]))];
+                        hud.Panel(barX, barY, barWidth, barHeight, color, 5.0f * ui);
+                        hud.DrawText(formatMetric(std::max(0LL, game.visits)),
+                                     plotLeft + slotWidth * i,
+                                     plotTop + plotHeight + 9.0f * ui,
+                                     9.0f * ui, glm::vec3(0.68f, 0.73f, 0.82f));
+                        std::string label = game.name;
+                        const size_t maxLabelLength = dashboardMainWidth < 420.0f * ui ? 8 : 12;
+                        if (label.size() > maxLabelLength)
+                            label = label.substr(0, maxLabelLength - 1) + "~";
+                        hud.DrawText(label.c_str(),
+                                     plotLeft + slotWidth * i,
+                                     plotTop + plotHeight + 23.0f * ui,
+                                     9.0f * ui, glm::vec3(0.49f, 0.56f, 0.66f));
+                    }
+                }
+                else if (!gameCatalogError.empty())
+                {
+                    std::string message = "Unable to load catalog: " + gameCatalogError;
+                    if (message.size() > 72)
+                        message = message.substr(0, 69) + "...";
+                    hud.DrawText(message.c_str(), cardStartX + 22.0f * ui,
+                                 dashboardChartY + 104.0f * ui, 12.0f * ui,
+                                 glm::vec3(1.0f, 0.52f, 0.47f));
+                }
+                else
+                    hud.DrawText("Published games will appear here.",
+                                 cardStartX + 22.0f * ui,
+                                 dashboardChartY + 104.0f * ui, 12.0f * ui,
+                                 glm::vec3(0.65f, 0.71f, 0.80f));
+
+                hud.Panel(dashboardSideX, dashboardChartY, dashboardSideWidth,
+                          dashboardChartHeight,
+                          glm::vec3(0.075f, 0.094f, 0.132f), 12.0f * ui);
+                hud.DrawText("LIVE PLAYERS", dashboardSideX + 16.0f * ui,
+                             dashboardChartY + 17.0f * ui, 14.0f * ui,
+                             glm::vec3(0.92f, 0.94f, 0.98f));
+                hud.DrawText("Now playing by game", dashboardSideX + 16.0f * ui,
+                             dashboardChartY + 39.0f * ui, 10.0f * ui,
+                             glm::vec3(0.54f, 0.61f, 0.71f));
+                const size_t liveCount = std::min<size_t>(
+                    5, dashboardLiveGames.size());
+                if (liveCount == 0)
+                    hud.DrawText("No live player data yet.",
+                                 dashboardSideX + 16.0f * ui,
+                                 dashboardChartY + 84.0f * ui, 11.0f * ui,
+                                 glm::vec3(0.63f, 0.69f, 0.78f));
+                else
+                {
+                    const float liveTop = dashboardChartY + 70.0f * ui;
+                    const float liveRowHeight = std::min(
+                        41.0f * ui,
+                        (dashboardChartHeight - 82.0f * ui) /
+                            static_cast<float>(liveCount));
+                    const long long maxPlayers =
+                        std::max(1LL, dashboardLiveGames.front()->playing);
+                    for (size_t i = 0; i < liveCount; ++i)
+                    {
+                        const KlyroGame& game = *dashboardLiveGames[i];
+                        const float rowY = liveTop + i * liveRowHeight;
+                        std::string label = game.name;
+                        const size_t maxLabelLength = dashboardSideWidth < 210.0f * ui ? 12 : 18;
+                        if (label.size() > maxLabelLength)
+                            label = label.substr(0, maxLabelLength - 1) + "~";
+                        hud.DrawText(label.c_str(), dashboardSideX + 16.0f * ui,
+                                     rowY, 10.0f * ui,
+                                     glm::vec3(0.77f, 0.81f, 0.88f));
+                        drawRightText(
+                            formatMetric(std::max(0LL, game.playing)),
+                            dashboardSideX + dashboardSideWidth - 16.0f * ui,
+                            rowY, 10.0f * ui, glm::vec3(0.82f, 0.87f, 0.96f));
+                        const float trackX = dashboardSideX + 16.0f * ui;
+                        const float trackY = rowY + 17.0f * ui;
+                        const float trackWidth = dashboardSideWidth - 32.0f * ui;
+                        hud.Panel(trackX, trackY, trackWidth, 6.0f * ui,
+                                  glm::vec3(0.15f, 0.18f, 0.24f), 3.0f * ui);
+                        const float fillWidth = trackWidth *
+                            static_cast<float>(std::max(0LL, game.playing)) /
+                            static_cast<float>(maxPlayers);
+                        if (fillWidth > 0.0f)
+                            hud.Panel(trackX, trackY, fillWidth, 6.0f * ui,
+                                      glm::vec3(0.37f, 0.66f, 0.94f), 3.0f * ui);
+                    }
+                }
+
+                hud.Panel(cardStartX, dashboardLowerY, dashboardRecentWidth,
+                          dashboardActualLowerHeight,
+                          glm::vec3(0.075f, 0.094f, 0.132f), 12.0f * ui);
+                hud.DrawText("MOST VISITED EXPERIENCES",
+                             cardStartX + 16.0f * ui,
+                             dashboardLowerY + 15.0f * ui, 12.0f * ui,
+                             glm::vec3(0.89f, 0.92f, 0.97f));
+                const size_t recentCount = std::min(
+                    static_cast<size_t>(dashboardVisibleGames), dashboardGames.size());
+                for (size_t i = 0; i < recentCount; ++i)
+                {
+                    const KlyroGame& game = *dashboardGames[i];
+                    const float rowY = dashboardRowY + i * dashboardRowHeight;
+                    if (mousePosition.x >= cardStartX + 12.0f * ui &&
+                        mousePosition.x <= cardStartX + dashboardRecentWidth &&
+                        mousePosition.y >= rowY &&
+                        mousePosition.y <= rowY + dashboardRowHeight - 4.0f * ui)
+                        hud.Panel(cardStartX + 9.0f * ui, rowY,
+                                  dashboardRecentWidth - 18.0f * ui,
+                                  dashboardRowHeight - 4.0f * ui,
+                                  glm::vec3(0.11f, 0.14f, 0.19f), 6.0f * ui);
+                    std::string label = game.name;
+                    const size_t maxLabelLength = dashboardRecentWidth < 360.0f * ui ? 18 : 32;
+                    if (label.size() > maxLabelLength)
+                        label = label.substr(0, maxLabelLength - 1) + "~";
+                    hud.DrawText(label.c_str(), cardStartX + 16.0f * ui,
+                                 rowY + 5.0f * ui, 10.0f * ui,
+                                 glm::vec3(0.79f, 0.83f, 0.90f));
+                    drawRightText(
+                        formatMetric(std::max(0LL, game.visits)),
+                        cardStartX + dashboardRecentWidth - 16.0f * ui,
+                        rowY + 5.0f * ui, 10.0f * ui,
+                        glm::vec3(0.62f, 0.70f, 0.82f));
+                }
+                if (dashboardGames.empty())
+                    hud.DrawText(gameCatalogError.empty() ? "No experiences published yet." :
+                                 "Catalog could not be loaded.",
+                                 cardStartX + 16.0f * ui,
+                                 dashboardLowerY + 53.0f * ui, 10.0f * ui,
+                                 gameCatalogError.empty() ? glm::vec3(0.63f, 0.69f, 0.78f) :
+                                                            glm::vec3(1.0f, 0.52f, 0.47f));
+
+                hud.Panel(dashboardGenreX, dashboardLowerY, dashboardGenreWidth,
+                          dashboardActualLowerHeight,
+                          glm::vec3(0.075f, 0.094f, 0.132f), 12.0f * ui);
+                hud.DrawText("GENRE MIX", dashboardGenreX + 16.0f * ui,
+                             dashboardLowerY + 15.0f * ui, 12.0f * ui,
+                             glm::vec3(0.89f, 0.92f, 0.97f));
+                const size_t genreCount = std::min<size_t>(
+                    3, dashboardGenres.size());
+                for (size_t i = 0; i < genreCount; ++i)
+                {
+                    const float rowY = dashboardLowerY +
+                        49.0f * ui + i * 30.0f * ui;
+                    hud.Panel(dashboardGenreX + 16.0f * ui, rowY + 2.0f * ui,
+                              7.0f * ui, 7.0f * ui,
+                              gameColors[i % (sizeof(gameColors) / sizeof(gameColors[0]))],
+                              3.0f * ui);
+                    hud.DrawText(dashboardGenres[i].first.c_str(),
+                                 dashboardGenreX + 31.0f * ui,
+                                 rowY, 10.0f * ui,
+                                 glm::vec3(0.77f, 0.81f, 0.88f));
+                    drawRightText(
+                        std::to_string(dashboardGenres[i].second),
+                        dashboardGenreX + dashboardGenreWidth - 16.0f * ui,
+                        rowY, 10.0f * ui, glm::vec3(0.62f, 0.70f, 0.82f));
+                }
+                if (dashboardGenres.empty())
+                    hud.DrawText("Genre insights appear with games.",
+                                 dashboardGenreX + 16.0f * ui,
+                                 dashboardLowerY + 53.0f * ui,
+                                 10.0f * ui, glm::vec3(0.63f, 0.69f, 0.78f));
+
                 if (!pageStatus.empty())
-                    hud.DrawText(pageStatus, cardStartX, 112.0f, 12.0f,
+                    hud.DrawText(pageStatus, cardStartX, topbarHeight + 5.0f * ui,
+                                 11.0f * ui,
                                  pageStatusIsError ? glm::vec3(1.0f, 0.48f, 0.42f) :
                                                      glm::vec3(0.50f, 0.85f, 0.60f));
-                hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
-                             glm::vec3(1.0f));
-
-                if (api.Games().empty() && !gameCatalogError.empty())
-                {
-                    std::string message = "Could not load server games: " + gameCatalogError;
-                    if (message.size() > 100)
-                        message = message.substr(0, 97) + "...";
-                    hud.DrawText(message, cardStartX, cardStartY, 16.0f,
-                                 glm::vec3(1.0f, 0.48f, 0.42f));
-                }
-                else if (api.Games().empty())
-                    hud.DrawText("No server-hosted games yet. Select CREATE to publish one.",
-                                 cardStartX, cardStartY, 16.0f, glm::vec3(0.72f));
-
-                for (int i = 0; i < 8 && i < static_cast<int>(api.Games().size()); ++i)
-                {
-                    int column = i % cardColumns;
-                    int row = i / cardColumns;
-                    float cardX = cardStartX + column * (cardWidth + cardGap);
-                    float cardY = cardStartY + row * (cardHeight + cardGap);
-                    bool hovered = mousePosition.x >= cardX &&
-                                   mousePosition.x <= cardX + cardWidth &&
-                                   mousePosition.y >= cardY &&
-                                   mousePosition.y <= cardY + cardHeight;
-
-                    hud.Rect(cardX, cardY, cardWidth, cardHeight,
-                             glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
-                    hud.Rect(cardX, cardY, cardWidth, cardHeight * 0.58f,
-                             hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f);
-                    hud.Rect(cardX + 12.0f, cardY + cardHeight - 62.0f, cardWidth - 24.0f, 50.0f,
-                             glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
-                    hud.DrawText(api.Games()[i].name.c_str(), cardX + 20.0f,
-                                 cardY + cardHeight - 48.0f,
-                                 16.0f, glm::vec3(0.95f));
-                    hud.DrawText("PLAY", cardX + 20.0f, cardY + cardHeight - 25.0f,
-                                 12.0f, hovered ? glm::vec3(0.55f, 0.75f, 1.0f) :
-                                                  glm::vec3(0.65f));
-                }
             }
             else
             {
@@ -3386,7 +3708,8 @@ static int RunApp()
                 if (activePage == 5 && marketplaceSelected)
                     pageTitle = "MARKETPLACE";
 
-                hud.DrawText(pageTitle, cardStartX, 92.0f, 18.0f, glm::vec3(0.90f));
+                hud.DrawText(pageTitle, cardStartX, 92.0f, 20.0f,
+                             glm::vec3(0.93f, 0.95f, 0.99f));
                 const bool featurePage = activePage >= 2 && activePage <= 6;
                 const float pageCardHeight = activePage == 1
                     ? 300.0f
@@ -3395,8 +3718,8 @@ static int RunApp()
                     : activePage == 9 ? 340.0f
                     : featurePage ? std::max(230.0f, static_cast<float>(screenHeight) - 206.0f)
                                   : 230.0f;
-                hud.Rect(cardStartX, 132.0f, contentWidth, pageCardHeight,
-                         glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                hud.Panel(cardStartX, 132.0f, contentWidth, pageCardHeight,
+                          glm::vec3(0.075f, 0.094f, 0.132f), 12.0f);
                 if (activePage == 1)
                 {
                     const KlyroUser& user = api.CurrentUser();
@@ -3449,8 +3772,8 @@ static int RunApp()
                     hud.DrawText("Source: source/UltimateAntiCheat; Klyro source: github.com/klyrox101010/klyro",
                                  cardStartX + 30.0f, 410.0f, 12.0f, glm::vec3(0.70f));
 #endif
-                    hud.Rect(cardStartX + 30.0f, screenHeight - 92.0f, 180.0f, 40.0f,
-                             glm::vec3(0.55f, 0.20f, 0.20f), 1.0f);
+                    hud.Panel(cardStartX + 30.0f, screenHeight - 92.0f, 180.0f, 40.0f,
+                              glm::vec3(0.48f, 0.16f, 0.18f), 8.0f);
                     hud.DrawTextCentered("LOG OUT", cardStartX + 120.0f,
                                          screenHeight - 79.0f, 16.0f, glm::vec3(1.0f));
                 }
@@ -3461,8 +3784,8 @@ static int RunApp()
                     auto drawButton = [&](const std::string& label, float x, float y,
                                           float width, float height, bool selected)
                     {
-                        hud.Rect(x, y, width, height,
-                                 selected ? accent * 0.55f : buttonColor, 1.0f);
+                        hud.Panel(x, y, width, height,
+                                  selected ? accent * 0.55f : buttonColor, 7.0f);
                         hud.DrawTextCentered(label, x + width * 0.5f, y + height * 0.3f,
                                              13.0f, glm::vec3(1.0f));
                     };
@@ -3470,9 +3793,9 @@ static int RunApp()
                                          float x, float y, float width, float height,
                                          bool focused)
                     {
-                        hud.Rect(x, y, width, height,
-                                 focused ? glm::vec3(0.20f, 0.25f, 0.34f) :
-                                           glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                        hud.Panel(x, y, width, height,
+                                  focused ? glm::vec3(0.12f, 0.16f, 0.23f) :
+                                            glm::vec3(0.045f, 0.061f, 0.09f), 7.0f);
                         hud.DrawText(value.empty() ? hint : value, x + 10.0f,
                                      y + (height - 14.0f) * 0.5f, 14.0f,
                                      value.empty() ? glm::vec3(0.48f) : glm::vec3(1.0f));
@@ -3503,8 +3826,10 @@ static int RunApp()
                             drawButton(name, paneX, rowY, paneWidth, 32.0f,
                                        selectedMessageFriend == pageFriends[i].value("id", 0LL));
                         }
-                        hud.Rect(cardStartX + 236.0f, 148.0f, 1.0f,
-                                 pageCardHeight - 32.0f, glm::vec3(0.25f));
+                        hud.DrawLine(glm::vec2(cardStartX + 236.0f, 148.0f),
+                                     glm::vec2(cardStartX + 236.0f,
+                                               148.0f + pageCardHeight - 32.0f),
+                                     1.0f, glm::vec3(0.16f, 0.19f, 0.25f));
 
                         if (selectedMessageFriend == 0)
                             hud.DrawText("GLOBAL CHAT", rightX, 153.0f, 15.0f, glm::vec3(1.0f));

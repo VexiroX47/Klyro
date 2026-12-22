@@ -84,14 +84,56 @@ public:
         glEnable(GL_DEPTH_TEST);
     }
 
-    // A filled rectangle, in pixels. (0, 0) is the top-left corner of the screen.
-    void Rect(float x, float y, float w, float h, const glm::vec3& color, float alpha = 1.0f) const
+    // Filled rectangles use pixel coordinates from the top-left corner.
+    void Rect(float x, float y, float w, float h, const glm::vec3& color,
+              float alpha = 1.0f, float radius = 0.0f) const
     {
-        m_Shader.SetVec3("rectPos", glm::vec3(x, y, 0.0f));
-        m_Shader.SetVec3("rectSize", glm::vec3(w, h, 0.0f));
-        m_Shader.SetVec3("color", color);
-        m_Shader.SetFloat("alpha", alpha);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        DrawRotatedRect(x, y, w, h, color, alpha, radius, 0.0f);
+    }
+
+    void DrawLine(const glm::vec2& start, const glm::vec2& end, float thickness,
+                  const glm::vec3& color, float alpha = 1.0f) const
+    {
+        const glm::vec2 delta = end - start;
+        const float length = glm::length(delta);
+        if (length <= 0.001f)
+            return;
+
+        const glm::vec2 center = (start + end) * 0.5f;
+        DrawRotatedRect(center.x - length * 0.5f, center.y - thickness * 0.5f,
+                        length, thickness, color, alpha, 0.0f,
+                        std::atan2(delta.y, delta.x));
+    }
+
+    void Panel(float x, float y, float w, float h, const glm::vec3& fill,
+               float radius = 12.0f) const
+    {
+        Rect(x, y, w, h, glm::vec3(0.12f, 0.14f, 0.16f), 1.0f, radius);
+        Rect(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, fill, 1.0f,
+             std::max(0.0f, radius - 1.0f));
+    }
+
+    float TextWidth(const std::string& text, float height) const
+    {
+        if (!m_FontReady)
+            return static_cast<float>(text.length()) * 6.0f * (height / 7.0f);
+
+        const float scale = stbtt_ScaleForPixelHeight(&m_Font, height);
+        float width = 0.0f;
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            const int character = static_cast<unsigned char>(text[i]);
+            int advance = 0;
+            int bearing = 0;
+            stbtt_GetCodepointHMetrics(&m_Font, character, &advance, &bearing);
+            if (i > 0)
+            {
+                width += stbtt_GetCodepointKernAdvance(
+                    &m_Font, static_cast<unsigned char>(text[i - 1]), character) * scale;
+            }
+            width += advance * scale;
+        }
+        return width;
     }
 
     // extraGap: pixels the crosshair spreads apart (used for recoil). hit: turns it red.
@@ -244,7 +286,7 @@ public:
     void DrawTextCentered(const std::string& text, float centerX, float y, float height,
                           const glm::vec3& color, float alpha = 1.0f) const
     {
-        float textWidth = static_cast<float>(text.length()) * 6.0f * (height / 7.0f);
+        const float textWidth = TextWidth(text, height);
         DrawText(text, centerX - textWidth * 0.5f, y, height, color, alpha);
     }
 
@@ -312,6 +354,26 @@ public:
     }
 
 private:
+    void DrawRotatedRect(float x, float y, float w, float h, const glm::vec3& color,
+                         float alpha, float radius, float rotation) const
+    {
+        if (m_CurrentRadius != radius)
+        {
+            m_Shader.SetFloat("radius", radius);
+            m_CurrentRadius = radius;
+        }
+        if (m_CurrentRotation != rotation)
+        {
+            m_Shader.SetFloat("rectRotation", rotation);
+            m_CurrentRotation = rotation;
+        }
+        m_Shader.SetVec3("rectPos", glm::vec3(x, y, 0.0f));
+        m_Shader.SetVec3("rectSize", glm::vec3(w, h, 0.0f));
+        m_Shader.SetVec3("color", color);
+        m_Shader.SetFloat("alpha", alpha);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
     Shader m_Shader;
     unsigned int m_VAO = 0;
     unsigned int m_VBO = 0;
@@ -320,4 +382,6 @@ private:
     std::vector<unsigned char> m_FontData;
     stbtt_fontinfo m_Font{};
     bool m_FontReady = false;
+    mutable float m_CurrentRadius = -1.0f;
+    mutable float m_CurrentRotation = -1.0f;
 };
