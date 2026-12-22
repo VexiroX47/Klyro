@@ -13,6 +13,7 @@
 #include <exception>
 #include <map>
 #include <mutex>
+#include <future>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -815,8 +816,42 @@ static int RunApp()
         return true;
     };
 
+    struct PageRefreshRequest
+    {
+        int page = 0;
+        long long selectedMessageFriend = 0;
+        bool marketplaceSelected = false;
+        unsigned long long generation = 0;
+    };
+    struct PageRefreshResult
+    {
+        PageRefreshRequest request;
+        std::string status;
+        bool statusIsError = false;
+        nlohmann::json messages = nlohmann::json::array();
+        nlohmann::json friends = nlohmann::json::array();
+        nlohmann::json friendRequests = nlohmann::json::array();
+        nlohmann::json inventory = nlohmann::json::array();
+        nlohmann::json assets = nlohmann::json::array();
+        nlohmann::json groups = nlohmann::json::array();
+        nlohmann::json moderationActions = nlohmann::json::array();
+        bool messagesUpdated = false;
+        bool friendsUpdated = false;
+        bool friendRequestsUpdated = false;
+        bool inventoryUpdated = false;
+        bool assetsUpdated = false;
+        bool groupsUpdated = false;
+        bool moderationActionsUpdated = false;
+    };
+    unsigned long long pageRefreshGeneration = 0;
+    std::future<PageRefreshResult> pageRefreshFuture;
+    PageRefreshRequest queuedPageRefresh;
+    bool hasQueuedPageRefresh = false;
+
     auto refreshPage = [&]()
     {
+        ++pageRefreshGeneration;
+        hasQueuedPageRefresh = false;
         pageStatus.clear();
         pageStatusIsError = false;
         if (activePage == 1)
@@ -856,6 +891,166 @@ static int RunApp()
         else if (activePage == 6)
         {
             readPageList(api.FetchGroups(), pageGroups, "groups");
+        }
+    };
+
+    auto startPageRefresh = [&](const PageRefreshRequest& request)
+    {
+        try
+        {
+            pageRefreshFuture = std::async(
+                std::launch::async,
+                [pageApi = api, request]() mutable
+                {
+                    PageRefreshResult result;
+                    result.request = request;
+                    auto readList = [&](const ApiResult& response,
+                                        nlohmann::json& target, bool& updated,
+                                        const char* key)
+                    {
+                        if (!response.ok)
+                        {
+                            result.status = response.message;
+                            result.statusIsError = true;
+                            return false;
+                        }
+                        if (!response.data.is_object() ||
+                            !response.data.contains(key) ||
+                            !response.data[key].is_array())
+                        {
+                            result.status = "The server returned an invalid response";
+                            result.statusIsError = true;
+                            return false;
+                        }
+                        target = response.data[key];
+                        updated = true;
+                        return true;
+                    };
+
+                    if (request.page == 1)
+                    {
+                        const ApiResult userResult = pageApi.FetchMe();
+                        if (!userResult.ok)
+                        {
+                            result.status = userResult.message;
+                            result.statusIsError = true;
+                            return result;
+                        }
+                        readList(pageApi.FetchModerationActions(),
+                                 result.moderationActions,
+                                 result.moderationActionsUpdated, "actions");
+                    }
+                    else if (request.page == 2)
+                    {
+                        readList(pageApi.FetchFriends(), result.friends,
+                                 result.friendsUpdated, "friends");
+                        readList(pageApi.FetchMessages(
+                                     request.selectedMessageFriend == 0
+                                         ? "global" : "direct"),
+                                 result.messages, result.messagesUpdated, "messages");
+                    }
+                    else if (request.page == 3)
+                    {
+                        readList(pageApi.FetchFriends(), result.friends,
+                                 result.friendsUpdated, "friends");
+                        readList(pageApi.FetchFriendRequests(),
+                                 result.friendRequests,
+                                 result.friendRequestsUpdated, "requests");
+                    }
+                    else if (request.page == 4)
+                    {
+                        const ApiResult response = pageApi.FetchMe();
+                        if (!response.ok)
+                        {
+                            result.status = response.message;
+                            result.statusIsError = true;
+                        }
+                    }
+                    else if (request.page == 5)
+                    {
+                        readList(pageApi.FetchInventory(), result.inventory,
+                                 result.inventoryUpdated, "assets");
+                        if (request.marketplaceSelected)
+                            readList(pageApi.FetchAssets(), result.assets,
+                                     result.assetsUpdated, "assets");
+                    }
+                    else if (request.page == 6)
+                    {
+                        readList(pageApi.FetchGroups(), result.groups,
+                                 result.groupsUpdated, "groups");
+                    }
+                    return result;
+                });
+        }
+        catch (const std::system_error& failure)
+        {
+            if (request.generation == pageRefreshGeneration)
+            {
+                pageStatus = std::string("Could not refresh page: ") + failure.what();
+                pageStatusIsError = true;
+            }
+        }
+    };
+    auto requestPageRefresh = [&]()
+    {
+        ++pageRefreshGeneration;
+        pageStatus = activePage >= 1 && activePage <= 6 ? "Loading..." : "";
+        pageStatusIsError = false;
+        PageRefreshRequest request{
+            activePage, selectedMessageFriend, marketplaceSelected,
+            pageRefreshGeneration};
+        if (activePage == 0 || activePage == 9 || activePage == 10)
+        {
+            hasQueuedPageRefresh = false;
+            return;
+        }
+        if (pageRefreshFuture.valid())
+        {
+            queuedPageRefresh = request;
+            hasQueuedPageRefresh = true;
+            return;
+        }
+        startPageRefresh(request);
+    };
+    auto applyPageRefresh = [&](PageRefreshResult result)
+    {
+        const PageRefreshRequest& request = result.request;
+        if (request.generation != pageRefreshGeneration ||
+            request.page != activePage ||
+            request.selectedMessageFriend != selectedMessageFriend ||
+            request.marketplaceSelected != marketplaceSelected)
+            return;
+
+        if (result.messagesUpdated)
+            pageMessages = std::move(result.messages);
+        if (result.friendsUpdated)
+            pageFriends = std::move(result.friends);
+        if (result.friendRequestsUpdated)
+            pageFriendRequests = std::move(result.friendRequests);
+        if (result.inventoryUpdated)
+            pageInventory = std::move(result.inventory);
+        if (result.assetsUpdated)
+            pageAssets = std::move(result.assets);
+        if (result.groupsUpdated)
+            pageGroups = std::move(result.groups);
+        if (result.moderationActionsUpdated)
+            pageModerationActions = std::move(result.moderationActions);
+        pageStatus = std::move(result.status);
+        pageStatusIsError = result.statusIsError;
+    };
+    auto pollPageRefresh = [&]()
+    {
+        if (!pageRefreshFuture.valid() ||
+            pageRefreshFuture.wait_for(std::chrono::milliseconds(0)) !=
+                std::future_status::ready)
+            return;
+
+        applyPageRefresh(pageRefreshFuture.get());
+        if (hasQueuedPageRefresh)
+        {
+            const PageRefreshRequest request = queuedPageRefresh;
+            hasQueuedPageRefresh = false;
+            startPageRefresh(request);
         }
     };
 
@@ -980,6 +1175,7 @@ static int RunApp()
         lastTime = now;
 
         window.PollEvents();
+        pollPageRefresh();
         const float scrollDelta = window.ConsumeScrollDelta();
 
         const int screenWidth = window.GetWidth();
@@ -1964,14 +2160,14 @@ static int RunApp()
                 {
                     activePage = 1;
                     pageTextField = -1;
-                    refreshPage();
+                    requestPageRefresh();
                 }
                 else if (mousePosition.x >= notificationButtonX &&
                          mousePosition.x <= notificationButtonX + 34.0f * ui)
                 {
                     activePage = 2;
                     pageTextField = -1;
-                    refreshPage();
+                    requestPageRefresh();
                 }
             }
 
@@ -1993,7 +2189,7 @@ static int RunApp()
                         pageStatus.clear();
                     if (activePage == 10)
                         pageStatus.clear();
-                    refreshPage();
+                    requestPageRefresh();
                 }
             }
 
@@ -2002,7 +2198,7 @@ static int RunApp()
                 mousePosition.x >= refreshX && mousePosition.x <= refreshX + 96.0f &&
                 mousePosition.y >= 84.0f && mousePosition.y <= 118.0f)
             {
-                refreshPage();
+                requestPageRefresh();
             }
 
             if (activePage == 2)
@@ -2014,7 +2210,7 @@ static int RunApp()
                     mousePosition.y >= 154.0f && mousePosition.y <= 188.0f)
                 {
                     selectedMessageFriend = 0;
-                    refreshPage();
+                    requestPageRefresh();
                 }
                 for (size_t i = 0; i < pageFriends.size() && i < 8; ++i)
                 {
@@ -2023,7 +2219,7 @@ static int RunApp()
                         mousePosition.y >= rowY && mousePosition.y <= rowY + 32.0f)
                     {
                         selectedMessageFriend = pageFriends[i].value("id", 0LL);
-                        refreshPage();
+                        requestPageRefresh();
                         break;
                     }
                 }
@@ -2161,7 +2357,7 @@ static int RunApp()
                 {
                     marketplaceSelected = false;
                     pageTextField = -1;
-                    refreshPage();
+                    requestPageRefresh();
                 }
                 else if (mousePosition.x >= cardStartX + 154.0f &&
                          mousePosition.x <= cardStartX + 286.0f &&
@@ -2169,7 +2365,7 @@ static int RunApp()
                 {
                     marketplaceSelected = true;
                     pageTextField = -1;
-                    refreshPage();
+                    requestPageRefresh();
                 }
                 if (marketplaceSelected)
                 {

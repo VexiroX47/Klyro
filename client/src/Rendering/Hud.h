@@ -56,19 +56,15 @@ public:
         glBindBuffer(GL_ARRAY_BUFFER, m_TextVBO);
         glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_STREAM_DRAW);
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
         glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
+        glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
                               reinterpret_cast<void*>(2 * sizeof(float)));
         glBindVertexArray(0);
-
-        InitializeFontAtlas();
     }
 
     ~Hud()
     {
-        if (m_FontTexture)
-            glDeleteTextures(1, &m_FontTexture);
         glDeleteBuffers(1, &m_TextVBO);
         glDeleteVertexArrays(1, &m_TextVAO);
         glDeleteVertexArrays(1, &m_VAO);
@@ -93,10 +89,7 @@ public:
         m_Shader.Bind();
         m_Shader.SetVec3("screenSize", glm::vec3(static_cast<float>(width), static_cast<float>(height), 0.0f));
         m_Shader.SetInt("textMode", 0);
-        m_Shader.SetInt("fontAtlas", 0);
         m_TextMode = false;
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, m_FontTexture);
         glBindVertexArray(m_VAO);
     }
 
@@ -197,7 +190,7 @@ public:
     void DrawText(const std::string& text, float x, float y, float height,
                   const glm::vec3& color, float alpha = 1.0f) const
     {
-        if (m_FontAtlasReady)
+        if (m_FontReady)
         {
             if (text.empty())
                 return;
@@ -208,38 +201,53 @@ public:
             const float baseline = y + ascent * scale;
             float cursor = x;
             m_TextVertices.clear();
-            m_TextVertices.reserve(text.size() * 24);
+            m_TextVertices.reserve(text.size() * 240);
 
             for (size_t i = 0; i < text.size(); ++i)
             {
-                unsigned char character = static_cast<unsigned char>(text[i]);
-                if (character < 32 || character >= 127)
-                    character = '?';
-                const Glyph& glyph = m_Glyphs[character];
+                const unsigned char character = static_cast<unsigned char>(text[i]);
+                int advance = 0, leftSideBearing = 0;
+                stbtt_GetCodepointHMetrics(&m_Font, character, &advance,
+                                           &leftSideBearing);
                 if (i > 0)
                 {
-                    unsigned char previous = static_cast<unsigned char>(text[i - 1]);
-                    if (previous < 32 || previous >= 127)
-                        previous = '?';
                     cursor += stbtt_GetCodepointKernAdvance(
-                        &m_Font, previous, character) * scale;
+                        &m_Font, static_cast<unsigned char>(text[i - 1]),
+                        character) * scale;
                 }
 
-                if (glyph.width > 0 && glyph.height > 0)
+                int glyphWidth = 0, glyphHeight = 0, xOffset = 0, yOffset = 0;
+                unsigned char* bitmap = stbtt_GetCodepointBitmap(
+                    &m_Font, scale, scale, character, &glyphWidth, &glyphHeight,
+                    &xOffset, &yOffset);
+                if (bitmap)
                 {
-                    const float left = cursor + glyph.xOffset * scale;
-                    const float top = baseline + glyph.yOffset * scale;
-                    const float right = left + glyph.width * scale;
-                    const float bottom = top + glyph.height * scale;
-                    AppendTextVertex(left, top, glyph.u0, glyph.v0);
-                    AppendTextVertex(right, top, glyph.u1, glyph.v0);
-                    AppendTextVertex(right, bottom, glyph.u1, glyph.v1);
-                    AppendTextVertex(left, top, glyph.u0, glyph.v0);
-                    AppendTextVertex(right, bottom, glyph.u1, glyph.v1);
-                    AppendTextVertex(left, bottom, glyph.u0, glyph.v1);
+                    for (int row = 0; row < glyphHeight; ++row)
+                    {
+                        for (int column = 0; column < glyphWidth; ++column)
+                        {
+                            const unsigned char coverage =
+                                bitmap[row * glyphWidth + column];
+                            if (coverage <= 16)
+                                continue;
+
+                            const float left = cursor + xOffset + column;
+                            const float top = baseline + yOffset + row;
+                            const float right = left + 1.0f;
+                            const float bottom = top + 1.0f;
+                            const float opacity = coverage / 255.0f;
+                            AppendTextVertex(left, top, opacity);
+                            AppendTextVertex(right, top, opacity);
+                            AppendTextVertex(right, bottom, opacity);
+                            AppendTextVertex(left, top, opacity);
+                            AppendTextVertex(right, bottom, opacity);
+                            AppendTextVertex(left, bottom, opacity);
+                        }
+                    }
+                    stbtt_FreeBitmap(bitmap, nullptr);
                 }
 
-                cursor += glyph.advance * scale;
+                cursor += advance * scale;
             }
 
             if (m_TextVertices.empty())
@@ -257,59 +265,7 @@ public:
             m_Shader.SetVec3("color", color);
             m_Shader.SetFloat("alpha", alpha);
             glDrawArrays(GL_TRIANGLES, 0,
-                         static_cast<GLsizei>(m_TextVertices.size() / 4));
-            return;
-        }
-
-        if (m_FontReady)
-        {
-            float scale = stbtt_ScaleForPixelHeight(&m_Font, height);
-            int ascent = 0, descent = 0, lineGap = 0;
-            stbtt_GetFontVMetrics(&m_Font, &ascent, &descent, &lineGap);
-            float baseline = y + ascent * scale;
-            float cursor = x;
-
-            for (size_t i = 0; i < text.size(); ++i)
-            {
-                unsigned char ch = static_cast<unsigned char>(text[i]);
-                int advance = 0, leftSideBearing = 0;
-                stbtt_GetCodepointHMetrics(&m_Font, ch, &advance, &leftSideBearing);
-
-                if (i > 0)
-                {
-                    int kern = stbtt_GetCodepointKernAdvance(
-                        &m_Font,
-                        static_cast<unsigned char>(text[i - 1]),
-                        ch);
-                    cursor += kern * scale;
-                }
-
-                int width = 0, glyphHeight = 0, xOffset = 0, yOffset = 0;
-                unsigned char* bitmap = stbtt_GetCodepointBitmap(
-                    &m_Font, scale, scale, ch, &width, &glyphHeight, &xOffset, &yOffset);
-                if (bitmap)
-                {
-                    for (int row = 0; row < glyphHeight; ++row)
-                    {
-                        for (int column = 0; column < width; ++column)
-                        {
-                            unsigned char coverage = bitmap[row * width + column];
-                            if (coverage > 16)
-                            {
-                                Rect(cursor + xOffset + column,
-                                     baseline + yOffset + row,
-                                     1.0f,
-                                     1.0f,
-                                     color,
-                                     alpha * coverage / 255.0f);
-                            }
-                        }
-                    }
-                    stbtt_FreeBitmap(bitmap, nullptr);
-                }
-
-                cursor += advance * scale;
-            }
+                         static_cast<GLsizei>(m_TextVertices.size() / 3));
             return;
         }
 
@@ -441,105 +397,11 @@ public:
     }
 
 private:
-    struct Glyph
-    {
-        int width = 0;
-        int height = 0;
-        int xOffset = 0;
-        int yOffset = 0;
-        int advance = 0;
-        float u0 = 0.0f;
-        float v0 = 0.0f;
-        float u1 = 0.0f;
-        float v1 = 0.0f;
-    };
-
-    void InitializeFontAtlas()
-    {
-        if (!m_FontReady)
-            return;
-
-        constexpr int cellSize = 64;
-        constexpr int columns = 16;
-        constexpr int rows = 6;
-        constexpr int atlasWidth = cellSize * columns;
-        constexpr int atlasHeight = cellSize * rows;
-        constexpr int firstCharacter = 32;
-        constexpr int lastCharacter = 126;
-        constexpr int padding = 2;
-        constexpr float atlasFontHeight = 48.0f;
-
-        m_Glyphs.resize(128);
-        std::vector<unsigned char> pixels(
-            static_cast<size_t>(atlasWidth) * atlasHeight, 0);
-        const float scale = stbtt_ScaleForPixelHeight(&m_Font, atlasFontHeight);
-        for (int character = firstCharacter; character <= lastCharacter; ++character)
-        {
-            Glyph& glyph = m_Glyphs[static_cast<size_t>(character)];
-            int leftSideBearing = 0;
-            stbtt_GetCodepointHMetrics(&m_Font, character, &glyph.advance,
-                                       &leftSideBearing);
-
-            int width = 0, height = 0;
-            unsigned char* bitmap = stbtt_GetCodepointBitmap(
-                &m_Font, scale, scale, character, &width, &height,
-                &glyph.xOffset, &glyph.yOffset);
-            if (!bitmap || width <= 0 || height <= 0)
-            {
-                if (bitmap)
-                    stbtt_FreeBitmap(bitmap, nullptr);
-                continue;
-            }
-
-            const int index = character - firstCharacter;
-            const int cellX = (index % columns) * cellSize;
-            const int cellY = (index / columns) * cellSize;
-            if (width + padding * 2 > cellSize ||
-                height + padding * 2 > cellSize)
-            {
-                stbtt_FreeBitmap(bitmap, nullptr);
-                continue;
-            }
-
-            for (int row = 0; row < height; ++row)
-            {
-                const size_t destination =
-                    static_cast<size_t>(cellY + padding + row) * atlasWidth +
-                    cellX + padding;
-                std::copy(bitmap + row * width, bitmap + (row + 1) * width,
-                          pixels.begin() + destination);
-            }
-            stbtt_FreeBitmap(bitmap, nullptr);
-
-            glyph.width = width;
-            glyph.height = height;
-            glyph.u0 = (cellX + padding + 0.5f) / atlasWidth;
-            glyph.v0 = (cellY + padding + 0.5f) / atlasHeight;
-            glyph.u1 = (cellX + padding + width - 0.5f) / atlasWidth;
-            glyph.v1 = (cellY + padding + height - 0.5f) / atlasHeight;
-        }
-
-        glGenTextures(1, &m_FontTexture);
-        if (!m_FontTexture)
-            return;
-        glBindTexture(GL_TEXTURE_2D, m_FontTexture);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlasWidth, atlasHeight, 0,
-                     GL_RED, GL_UNSIGNED_BYTE, pixels.data());
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        m_FontAtlasReady = true;
-    }
-
-    void AppendTextVertex(float x, float y, float u, float v) const
+    void AppendTextVertex(float x, float y, float coverage) const
     {
         m_TextVertices.push_back(x);
         m_TextVertices.push_back(y);
-        m_TextVertices.push_back(u);
-        m_TextVertices.push_back(v);
+        m_TextVertices.push_back(coverage);
     }
 
     void DrawRotatedRect(float x, float y, float w, float h, const glm::vec3& color,
@@ -549,8 +411,8 @@ private:
         {
             m_Shader.SetInt("textMode", 0);
             m_TextMode = false;
+            glBindVertexArray(m_VAO);
         }
-        glBindVertexArray(m_VAO);
         if (m_CurrentRadius != radius)
         {
             m_Shader.SetFloat("radius", radius);
@@ -573,15 +435,12 @@ private:
     unsigned int m_VBO = 0;
     unsigned int m_TextVAO = 0;
     unsigned int m_TextVBO = 0;
-    unsigned int m_FontTexture = 0;
     int m_Width = 1;
     int m_Height = 1;
     std::vector<unsigned char> m_FontData;
-    std::vector<Glyph> m_Glyphs;
     mutable std::vector<float> m_TextVertices;
     stbtt_fontinfo m_Font{};
     bool m_FontReady = false;
-    bool m_FontAtlasReady = false;
     mutable bool m_TextMode = false;
     mutable float m_CurrentRadius = -1.0f;
     mutable float m_CurrentRotation = -1.0f;
