@@ -25,6 +25,8 @@ jobs:
 
       - name: Validate every pull request commit
         uses: ./.github/actions/conventional-release
+        env:
+          INPUT_PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
         with:
           mode: validate-pr
           token: ${{ github.token }}
