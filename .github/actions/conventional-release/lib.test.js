@@ -10,6 +10,7 @@ const {
   incrementVersion,
   parseConventionalCommit,
   parseGitLog,
+  readActionInput,
 } = require("./lib");
 
 test("parses supported Conventional Commit forms and breaking footers", () => {
@@ -61,6 +62,18 @@ test("validates pull request commits and ignores merge commits", () => {
   ]);
   assert.equal(invalid.length, 1);
   assert.equal(invalid[0].header, "Update client");
+});
+
+test("reads action inputs with either hyphenated or normalized environment names", () => {
+  assert.equal(
+    readActionInput({ "INPUT_PULL-REQUEST-NUMBER": "16" }, "pull-request-number"),
+    "16",
+  );
+  assert.equal(
+    readActionInput({ INPUT_PULL_REQUEST_NUMBER: "17" }, "pull-request-number"),
+    "17",
+  );
+  assert.equal(readActionInput({}, "release-branch", "main"), "main");
 });
 
 test("selects the highest semantic version bump", () => {

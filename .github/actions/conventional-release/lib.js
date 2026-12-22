@@ -54,6 +54,13 @@ function parseConventionalCommit(message, options = {}) {
   };
 }
 
+function readActionInput(environment, name, fallback = "") {
+  const direct = environment[`INPUT_${name.toUpperCase()}`];
+  const normalized = environment[`INPUT_${name.replace(/-/g, "_").toUpperCase()}`];
+  const value = direct === undefined ? normalized : direct;
+  return value === undefined || value === "" ? fallback : value;
+}
+
 function getInvalidPullRequestCommits(commits, options = {}) {
   const failures = [];
   for (const commit of commits) {
@@ -229,4 +236,5 @@ module.exports = {
   parseConventionalCommit,
   parseGitLog,
   parseVersion,
+  readActionInput,
 };

@@ -14,6 +14,7 @@ const {
   parseConventionalCommit,
   parseGitLog,
   parseVersion,
+  readActionInput,
 } = require("./lib");
 
 function parseAllowedApiHosts() {
@@ -54,8 +55,7 @@ const repository = process.env.GITHUB_REPOSITORY;
 const token = process.env.INPUT_TOKEN;
 
 function input(name, fallback = "") {
-  const value = process.env[`INPUT_${name.replace(/-/g, "_").toUpperCase()}`];
-  return value === undefined || value === "" ? fallback : value;
+  return readActionInput(process.env, name, fallback);
 }
 
 function booleanInput(name, fallback) {
