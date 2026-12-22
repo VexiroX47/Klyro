@@ -206,6 +206,30 @@ function getReleaseCommits(targetSha, latestTag) {
   return parseGitLog(output).filter((commit) => commit.parents.length < 2);
 }
 
+function getParsedReleaseCommits(targetSha, latestTag) {
+  const commits = getReleaseCommits(targetSha, latestTag);
+  const options = {
+    allowedTypes: allowedTypes(),
+    scopesRequired: booleanInput("scopes-required", false),
+    breakingChanges: booleanInput("breaking-changes", true),
+  };
+  const parsedCommits = [];
+  const invalidCommits = [];
+
+  for (const commit of commits) {
+    const parsed = parseConventionalCommit(commit.message, options);
+    if (!parsed.valid) {
+      invalidCommits.push(`${commit.sha.slice(0, 7)} ${JSON.stringify(commit.subject)}: ${parsed.error}`);
+    } else {
+      parsedCommits.push({ ...commit, parsed });
+    }
+  }
+  if (invalidCommits.length) {
+    throw new Error(`Invalid commit(s) since the previous release tag:\n- ${invalidCommits.join("\n- ")}`);
+  }
+  return parsedCommits;
+}
+
 function verifyReleaseBranch(targetSha) {
   const branch = input("release-branch", "main");
   if (!branch || branch.startsWith("-")) {
@@ -242,6 +266,23 @@ async function getPullRequestForCommit(sha) {
   return { number: pullRequests[0].number, html_url: pullRequests[0].html_url };
 }
 
+async function generateReleaseChangelog(targetSha, version, prefix, latestTag) {
+  const parsedCommits = getParsedReleaseCommits(targetSha, latestTag);
+  const pullRequests = new Map();
+  for (const commit of parsedCommits) {
+    const pullRequest = await getPullRequestForCommit(commit.sha);
+    if (pullRequest) pullRequests.set(commit.sha, pullRequest);
+    commit.repository = repository;
+  }
+  return buildChangelog(
+    version,
+    new Date().toISOString().slice(0, 10),
+    parsedCommits,
+    pullRequests,
+    prefix,
+  );
+}
+
 async function listReleaseAssets(release) {
   const assets = [];
   for (let page = 1; ; page += 1) {
@@ -264,26 +305,7 @@ async function prepareRelease() {
   parseVersion(initialVersion);
   const latestTag = findLatestVersionTag(targetSha, input("tag-prefix", "v"));
   const baseline = latestTag ? latestTag.version : initialVersion;
-  const commits = getReleaseCommits(targetSha, latestTag);
-  const parsedCommits = [];
-  const invalidCommits = [];
-
-  const options = {
-    allowedTypes: allowedTypes(),
-    scopesRequired: booleanInput("scopes-required", false),
-    breakingChanges: booleanInput("breaking-changes", true),
-  };
-  for (const commit of commits) {
-    const parsed = parseConventionalCommit(commit.message, options);
-    if (!parsed.valid) {
-      invalidCommits.push(`${commit.sha.slice(0, 7)} ${JSON.stringify(commit.subject)}: ${parsed.error}`);
-    } else {
-      parsedCommits.push({ ...commit, parsed });
-    }
-  }
-  if (invalidCommits.length) {
-    throw new Error(`Invalid commit(s) since the previous release tag:\n- ${invalidCommits.join("\n- ")}`);
-  }
+  const parsedCommits = getParsedReleaseCommits(targetSha, latestTag);
 
   const bump = calculateBump(parsedCommits);
   if (bump === "none") {
@@ -306,7 +328,6 @@ async function prepareRelease() {
         const missing = requiredAssets.filter((name) => !uploadedNames.has(name));
         if (missing.length) {
           writeOutput("next-version", latestTag.version);
-          writeOutput("changelog", release.body || "");
           writeOutput("release-needed", "true");
           console.log(`Resuming ${latestTag.tag}; missing release asset(s): ${missing.join(", ")}.`);
           return;
@@ -314,7 +335,6 @@ async function prepareRelease() {
       }
     }
     writeOutput("next-version", "");
-    writeOutput("changelog", "");
     writeOutput("release-needed", "false");
     console.log("No release-triggering commits were found.");
     return;
@@ -335,24 +355,7 @@ async function prepareRelease() {
     throw new Error(`Refusing to overwrite existing release tag or release "${tagName}".`);
   }
 
-  const pullRequests = new Map();
-  for (const commit of parsedCommits) {
-    const pullRequest = await getPullRequestForCommit(commit.sha);
-    if (pullRequest) pullRequests.set(commit.sha, pullRequest);
-    commit.repository = repository;
-  }
-  const changelog = booleanInput("generate-changelog", true)
-    ? buildChangelog(
-        version,
-        new Date().toISOString().slice(0, 10),
-        parsedCommits,
-        pullRequests,
-        prefix,
-      )
-    : "";
-
   writeOutput("next-version", version);
-  writeOutput("changelog", changelog);
   writeOutput("release-needed", "true");
   console.log(`Prepared ${tagName} with ${bump} version bump from ${parsedCommits.length} commit(s).`);
 }
@@ -413,26 +416,13 @@ async function publishRelease() {
     return;
   }
 
-  const assetsDirectory = path.resolve(input("assets-directory", "release-assets"));
-  if (!fs.existsSync(assetsDirectory) || !fs.statSync(assetsDirectory).isDirectory()) {
-    throw new Error(`Assets directory does not exist: ${assetsDirectory}`);
-  }
-  const assets = fs
-    .readdirSync(assetsDirectory, { withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => ({ name: entry.name, file: path.join(assetsDirectory, entry.name) }));
-  const requiredAssets = input("required-assets")
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean);
-  const localAssetNames = new Set(assets.map((asset) => asset.name));
-  const missingAssets = requiredAssets.filter((name) => !localAssetNames.has(name));
-  if (missingAssets.length) {
-    throw new Error(`Required release asset(s) are missing: ${missingAssets.join(", ")}.`);
-  }
   let release = existingRelease;
   if (!release) {
-    const changelog = booleanInput("generate-changelog", true) ? input("changelog") : "";
+    const prefix = input("tag-prefix", "v");
+    const latestTag = findLatestVersionTag(targetSha, prefix);
+    const changelog = booleanInput("generate-changelog", true)
+      ? await generateReleaseChangelog(targetSha, version, prefix, latestTag)
+      : "";
     release = await requestApi(`/repos/${repository}/releases`, {
       method: "POST",
       body: JSON.stringify({
@@ -446,33 +436,7 @@ async function publishRelease() {
       headers: { "Content-Type": "application/json" },
     });
   }
-
-  const existingAssetNames = new Set((await listReleaseAssets(release)).map((asset) => asset.name));
-  for (const asset of assets) {
-    if (existingAssetNames.has(asset.name)) {
-      console.log(`Release asset ${asset.name} already exists; leaving it unchanged.`);
-      continue;
-    }
-    const uploadUrl = new URL(release.upload_url.replace(/\{\?.*$/, ""));
-    uploadUrl.searchParams.set("name", asset.name);
-    const response = await fetch(uploadUrl, {
-      method: "POST",
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/octet-stream",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-      body: fs.readFileSync(asset.file),
-    });
-    if (!response.ok) {
-      throw new Error(
-        `Uploading release asset "${asset.name}" failed (${response.status}): ${await response.text()}`,
-      );
-    }
-    console.log(`Uploaded ${asset.name}.`);
-  }
-  writeOutput("release-created", "true");
+  writeOutput("release-created", existingRelease ? "false" : "true");
   console.log(`Published ${tagName}: ${release.html_url}`);
 }
 

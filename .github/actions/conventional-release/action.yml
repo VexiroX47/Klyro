@@ -48,13 +48,6 @@ inputs:
   next-version:
     description: Version calculated by prepare-release
     required: false
-  changelog:
-    description: Release notes calculated by prepare-release
-    required: false
-  assets-directory:
-    description: Directory containing files to attach to the release
-    required: false
-    default: release-assets
   required-assets:
     description: Comma-separated required release assets used to resume incomplete uploads
     required: false
@@ -62,8 +55,6 @@ inputs:
 outputs:
   next-version:
     description: Calculated version, empty when no release is needed
-  changelog:
-    description: Generated release notes
   release-needed:
     description: Whether a semantic release should be published
   release-created:

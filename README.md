@@ -84,7 +84,9 @@ The repository includes a dependency-free custom GitHub Action at
 `.github/actions/conventional-release`. It has three modes: `validate-pr`
 checks every commit through GitHub's API, `prepare-release` analyses commits
 since the latest reachable version tag, and `publish-release` creates the tag
-and GitHub Release and uploads the build artifacts. It does not use
+and GitHub Release with notes generated from the trusted checked-out history.
+The semantic-release workflow uploads the two expected Windows artifacts using
+the GitHub CLI. It does not use
 semantic-release, release-please, or another release automation package.
 
 Commit headers use `type(scope)!: description`; the scope and breaking marker
@@ -164,9 +166,14 @@ jobs:
 ```
 
 `validate-pr` requires `pull-request-number`; `prepare-release` requires a
-full `target-sha` and a full-history checkout, then exposes `next-version`,
-`changelog`, and `release-needed`; `publish-release` requires the target SHA and
-the prepared version and can upload all files from `assets-directory`.
+full `target-sha` and a full-history checkout, then exposes only `next-version`
+and `release-needed`. `publish-release` requires the target SHA and prepared
+version, and generates its release notes directly from the checked-out commit
+history instead of passing notes through workflow outputs. Reusable workflows
+should upload their own explicit, trusted artifact paths after publication;
+the repository workflow uploads `Klyro-Setup.exe` and
+`Klyro-windows-x64.zip` and skips assets already present so failed uploads can
+be retried safely.
 `create-release: "false"` still creates the version tag but does not publish a
 GitHub Release. The publish workflow needs `contents: write`; validation needs
 only `contents: read` and `pull-requests: read`. Configure repository Actions
