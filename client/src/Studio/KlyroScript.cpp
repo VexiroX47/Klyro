@@ -2,6 +2,9 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <functional>
+#include <sstream>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -219,8 +222,10 @@ bool ParseStatements(const std::vector<Token>& tokens,
             while (true)
             {
                 if (tokens[index].type != TokenType::String &&
-                    tokens[index].type != TokenType::Number)
-                    return fail(tokens[index].line, "expected a string or number argument");
+                    tokens[index].type != TokenType::Number &&
+                    tokens[index].type != TokenType::Identifier)
+                    return fail(tokens[index].line,
+                                "expected a string, number, or variable argument");
                 statement.arguments.push_back(tokens[index++]);
                 if (tokens[index].type == TokenType::RightParen)
                     break;
@@ -286,27 +291,245 @@ bool ReadName(const Statement& statement, const std::vector<Token>& arguments,
     return true;
 }
 
-bool ReadNumbers(const Statement& statement, size_t first,
-                glm::vec3& result, std::string& error)
+bool ReadNumber(const Statement& statement, const Token& token,
+                const std::unordered_map<std::string, float>& variables,
+                float& result, std::string& error)
+{
+    if (token.type == TokenType::Number)
+    {
+        result = token.number;
+        return true;
+    }
+    if (token.type == TokenType::Identifier)
+    {
+        const auto found = variables.find(token.text);
+        if (found != variables.end())
+        {
+            result = found->second;
+            return true;
+        }
+        error = "Line " + std::to_string(statement.line) +
+            ": no variable named '" + token.text + "'";
+        return false;
+    }
+    error = "Line " + std::to_string(statement.line) +
+        ": expected a number or numeric variable";
+    return false;
+}
+
+bool ReadNumbers(const Statement& statement, size_t first, glm::vec3& result,
+                 const std::unordered_map<std::string, float>& variables,
+                 std::string& error)
 {
     for (size_t i = 0; i < 3; ++i)
     {
         const Token& token = statement.arguments[first + i];
-        if (token.type != TokenType::Number)
-        {
-            error = "Line " + std::to_string(statement.line) +
-                ": expected numeric vector values";
+        float value = 0.0f;
+        if (!ReadNumber(statement, token, variables, value, error))
             return false;
-        }
-        result[static_cast<glm::length_t>(i)] = token.number;
+        result[static_cast<glm::length_t>(i)] = value;
     }
     return true;
 }
 
+bool ExpandFunctions(const std::vector<Statement>& statements,
+                     std::vector<Statement>& executable, std::string& error,
+                     KlyroScriptRuntime& runtime,
+                     const std::string& functionToExecute)
+{
+    std::unordered_map<std::string, std::vector<Statement>> functions;
+    std::vector<Statement> topLevel;
+    std::string currentFunction;
+    for (const Statement& statement : statements)
+    {
+        if (statement.name == "function")
+        {
+            if (!currentFunction.empty())
+            {
+                error = "Line " + std::to_string(statement.line) +
+                    ": functions cannot be nested";
+                return false;
+            }
+            if (!HasArguments(statement, 1, error))
+                return false;
+            std::string name;
+            if (!ReadName(statement, statement.arguments, name, error))
+                return false;
+            if (functions.count(name))
+            {
+                error = "Line " + std::to_string(statement.line) +
+                    ": function '" + name + "' is already defined";
+                return false;
+            }
+            functions.emplace(name, std::vector<Statement>{});
+            currentFunction = std::move(name);
+            continue;
+        }
+        if (statement.name == "end")
+        {
+            if (!HasArguments(statement, 0, error))
+                return false;
+            if (currentFunction.empty())
+            {
+                error = "Line " + std::to_string(statement.line) +
+                    ": end() has no matching function";
+                return false;
+            }
+            currentFunction.clear();
+            continue;
+        }
+        if (currentFunction.empty())
+            topLevel.push_back(statement);
+        else
+            functions[currentFunction].push_back(statement);
+    }
+    if (!currentFunction.empty())
+    {
+        error = "Function '" + currentFunction + "' is missing end()";
+        return false;
+    }
+    if (!functionToExecute.empty())
+    {
+        const auto function = functions.find(functionToExecute);
+        if (function == functions.end())
+        {
+            error = "No function named '" + functionToExecute + "'";
+            return false;
+        }
+        topLevel = function->second;
+    }
+
+    std::function<bool(const std::vector<Statement>&, int)> expand;
+    expand = [&](const std::vector<Statement>& source, int depth)
+    {
+        for (const Statement& statement : source)
+        {
+            if (statement.name == "after" || statement.name == "onTouch")
+            {
+                if (!functionToExecute.empty() || depth > 0)
+                {
+                    error = "Line " + std::to_string(statement.line) +
+                        ": timers and touch events must be declared at top level";
+                    return false;
+                }
+                if (statement.name == "after")
+                {
+                    if (!HasArguments(statement, 2, error))
+                        return false;
+                    if (statement.arguments[0].type != TokenType::Number ||
+                        statement.arguments[0].number < 0.0f ||
+                        statement.arguments[0].number > 3600.0f)
+                    {
+                        error = "Line " + std::to_string(statement.line) +
+                            ": after delay must be between 0 and 3600 seconds";
+                        return false;
+                    }
+                    std::string functionName;
+                    if (statement.arguments[1].type != TokenType::String ||
+                        !ReadName(statement, {statement.arguments[1]},
+                                  functionName, error))
+                    {
+                        if (error.empty())
+                            error = "Line " + std::to_string(statement.line) +
+                                ": after expects a function name";
+                        return false;
+                    }
+                    if (!functions.count(functionName))
+                    {
+                        error = "Line " + std::to_string(statement.line) +
+                            ": no function named '" + functionName + "'";
+                        return false;
+                    }
+                    if (runtime.timers.size() >= 64)
+                    {
+                        error = "Script exceeds the 64-timer limit";
+                        return false;
+                    }
+                    runtime.timers.push_back({
+                        statement.arguments[0].number, std::move(functionName),
+                    });
+                }
+                else
+                {
+                    if (!HasArguments(statement, 2, error))
+                        return false;
+                    std::string partName;
+                    std::string functionName;
+                    if (!ReadName(statement, statement.arguments, partName, error) ||
+                        statement.arguments[1].type != TokenType::String ||
+                        !ReadName(statement, {statement.arguments[1]},
+                                  functionName, error))
+                    {
+                        if (error.empty())
+                            error = "Line " + std::to_string(statement.line) +
+                                ": onTouch expects an object and function name";
+                        return false;
+                    }
+                    if (!functions.count(functionName))
+                    {
+                        error = "Line " + std::to_string(statement.line) +
+                            ": no function named '" + functionName + "'";
+                        return false;
+                    }
+                    if (runtime.touchEvents.size() >= 64)
+                    {
+                        error = "Script exceeds the 64-touch-event limit";
+                        return false;
+                    }
+                    runtime.touchEvents.push_back({
+                        std::move(partName), std::move(functionName), false,
+                    });
+                }
+                continue;
+            }
+            if (statement.name != "call")
+            {
+                executable.push_back(statement);
+                if (executable.size() > 256)
+                {
+                    error = "Script expands beyond 256 statements";
+                    return false;
+                }
+                continue;
+            }
+            if (!HasArguments(statement, 1, error))
+                return false;
+            std::string name;
+            if (!ReadName(statement, statement.arguments, name, error))
+                return false;
+            const auto function = functions.find(name);
+            if (function == functions.end())
+            {
+                error = "Line " + std::to_string(statement.line) +
+                    ": no function named '" + name + "'";
+                return false;
+            }
+            if (depth >= 8)
+            {
+                error = "Line " + std::to_string(statement.line) +
+                    ": function call depth exceeds the 8-level limit";
+                return false;
+            }
+            if (!expand(function->second, depth + 1))
+                return false;
+        }
+        return true;
+    };
+    return expand(topLevel, 0);
 }
 
-KlyroScriptResult RunKlyroScript(StudioProject& project)
+}
+
+namespace {
+
+KlyroScriptResult RunKlyroScriptInternal(StudioProject& targetProject,
+                                         KlyroScriptRuntime& targetRuntime,
+                                         const std::string& functionToExecute)
 {
+    StudioProject project = targetProject;
+    KlyroScriptRuntime runtime = targetRuntime;
+    if (functionToExecute.empty())
+        runtime = KlyroScriptRuntime{};
     KlyroScriptResult result;
     std::vector<Token> tokens;
     if (!Tokenize(project.script, tokens, result.error))
@@ -316,7 +539,13 @@ KlyroScriptResult RunKlyroScript(StudioProject& project)
     if (!ParseStatements(tokens, statements, result.error))
         return result;
 
-    for (const Statement& statement : statements)
+    std::vector<Statement> executable;
+    if (!ExpandFunctions(statements, executable, result.error, runtime,
+                         functionToExecute))
+        return result;
+    std::unordered_map<std::string, float> variables = runtime.variables;
+
+    for (const Statement& statement : executable)
     {
         const auto& arguments = statement.arguments;
         if (statement.name == "print")
@@ -332,6 +561,76 @@ KlyroScriptResult RunKlyroScript(StudioProject& project)
             if (!result.output.empty())
                 result.output.push_back('\n');
             result.output += arguments[0].text;
+            if (result.output.size() > 4096)
+            {
+                result.error = "Script output exceeds the 4 KB limit";
+                return result;
+            }
+            continue;
+        }
+
+        if (statement.name == "set" || statement.name == "add")
+        {
+            if (!HasArguments(statement, 2, result.error))
+                return result;
+            std::string name;
+            if (!ReadName(statement, arguments, name, result.error))
+                return result;
+            float value = 0.0f;
+            if (!ReadNumber(statement, arguments[1], variables, value, result.error))
+                return result;
+            if (!std::isfinite(value) || std::abs(value) > 1000000.0f)
+            {
+                result.error = "Line " + std::to_string(statement.line) +
+                    ": variable values must be between -1000000 and 1000000";
+                return result;
+            }
+            auto variable = variables.find(name);
+            if (statement.name == "add")
+            {
+                if (variable == variables.end())
+                {
+                    result.error = "Line " + std::to_string(statement.line) +
+                        ": no variable named '" + name + "'";
+                    return result;
+                }
+                value += variable->second;
+                if (!std::isfinite(value) || std::abs(value) > 1000000.0f)
+                {
+                    result.error = "Line " + std::to_string(statement.line) +
+                        ": variable value is out of range";
+                    return result;
+                }
+            }
+            else if (variable == variables.end() && variables.size() >= 64)
+            {
+                result.error = "Line " + std::to_string(statement.line) +
+                    ": script exceeds the 64-variable limit";
+                return result;
+            }
+            variables[name] = value;
+            continue;
+        }
+
+        if (statement.name == "printVar")
+        {
+            if (!HasArguments(statement, 1, result.error))
+                return result;
+            std::string name;
+            if (!ReadName(statement, arguments, name, result.error))
+                return result;
+            const auto variable = variables.find(name);
+            if (variable == variables.end())
+            {
+                result.error = "Line " + std::to_string(statement.line) +
+                    ": no variable named '" + name + "'";
+                return result;
+            }
+            if (!result.output.empty())
+                result.output.push_back('\n');
+            std::ostringstream value;
+            value << variable->second;
+            result.output += value.str();
             if (result.output.size() > 4096)
             {
                 result.error = "Script output exceeds the 4 KB limit";
@@ -364,6 +663,44 @@ KlyroScriptResult RunKlyroScript(StudioProject& project)
             return result;
         }
 
+        if (statement.name == "spawn" || statement.name == "hazard")
+        {
+            const size_t expectedArguments = statement.name == "spawn" ? 1 : 2;
+            if (!HasArguments(statement, expectedArguments, result.error))
+                return result;
+            std::string name;
+            if (!ReadName(statement, arguments, name, result.error))
+                return result;
+            StudioPart* part = FindPart(project, name);
+            if (!part)
+            {
+                result.error = "Line " + std::to_string(statement.line) +
+                    ": no part named '" + name + "'";
+                return result;
+            }
+            if (statement.name == "spawn")
+            {
+                part->kind = "Spawn";
+                part->damage = 0;
+                part->color = {0.2f, 0.75f, 0.38f};
+                continue;
+            }
+            float damage = 0.0f;
+            if (!ReadNumber(statement, arguments[1], variables, damage, result.error))
+                return result;
+            if (damage < 1.0f || damage > 100.0f ||
+                std::floor(damage) != damage)
+            {
+                result.error = "Line " + std::to_string(statement.line) +
+                    ": hazard damage must be an integer between 1 and 100";
+                return result;
+            }
+            part->kind = "Hazard";
+            part->damage = static_cast<int>(damage);
+            part->color = {0.9f, 0.18f, 0.15f};
+            continue;
+        }
+
         if (statement.name == "part")
         {
             if (!HasArguments(statement, 7, result.error))
@@ -385,8 +722,8 @@ KlyroScriptResult RunKlyroScript(StudioProject& project)
             }
             StudioPart part;
             part.name = std::move(name);
-            if (!ReadNumbers(statement, 1, part.position, result.error) ||
-                !ReadNumbers(statement, 4, part.size, result.error))
+            if (!ReadNumbers(statement, 1, part.position, variables, result.error) ||
+                !ReadNumbers(statement, 4, part.size, variables, result.error))
                 return result;
             if (part.position.x < -10000.0f || part.position.x > 10000.0f ||
                 part.position.y < -10000.0f || part.position.y > 10000.0f ||
@@ -428,7 +765,7 @@ KlyroScriptResult RunKlyroScript(StudioProject& project)
             return result;
         }
         glm::vec3 value;
-        if (!ReadNumbers(statement, 1, value, result.error))
+        if (!ReadNumbers(statement, 1, value, variables, result.error))
             return result;
 
         if (statement.name == "move")
@@ -481,12 +818,50 @@ KlyroScriptResult RunKlyroScript(StudioProject& project)
     }
 
     StudioProject validatedProject;
+    if (functionToExecute.empty())
+    {
+        for (const KlyroScriptTouchEvent& event : runtime.touchEvents)
+        {
+            if (!FindPart(project, event.partName))
+            {
+                result.error = "Touch event references missing object '" +
+                    event.partName + "'";
+                return result;
+            }
+        }
+    }
     if (!StudioProject::FromJson(project.ToJson(), validatedProject, result.error))
     {
         result.error = "Script produced an invalid project: " + result.error;
         return result;
     }
 
+    targetProject = std::move(project);
+    runtime.variables = std::move(variables);
+    targetRuntime = std::move(runtime);
     result.ok = true;
     return result;
+}
+
+}
+
+KlyroScriptResult RunKlyroScript(StudioProject& project,
+                                 KlyroScriptRuntime* runtime)
+{
+    KlyroScriptRuntime localRuntime;
+    KlyroScriptRuntime& targetRuntime = runtime ? *runtime : localRuntime;
+    return RunKlyroScriptInternal(project, targetRuntime, {});
+}
+
+KlyroScriptResult RunKlyroScriptFunction(StudioProject& project,
+                                         KlyroScriptRuntime& runtime,
+                                         const std::string& functionName)
+{
+    if (functionName.empty())
+    {
+        KlyroScriptResult result;
+        result.error = "Function name cannot be empty";
+        return result;
+    }
+    return RunKlyroScriptInternal(project, runtime, functionName);
 }

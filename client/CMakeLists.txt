@@ -192,3 +192,22 @@ target_include_directories(klyro-script-test PRIVATE
 )
 target_link_libraries(klyro-script-test PRIVATE glm::glm nlohmann_json::nlohmann_json)
 add_test(NAME klyro-script-test COMMAND klyro-script-test)
+
+add_executable(klyro-studio-history-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/studio_history_test.cpp"
+)
+target_include_directories(klyro-studio-history-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(klyro-studio-history-test PRIVATE glm::glm nlohmann_json::nlohmann_json)
+add_test(NAME klyro-studio-history-test COMMAND klyro-studio-history-test)
+
+add_executable(klyro-client-settings-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/client_settings_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Core/ClientSettings.cpp"
+)
+target_include_directories(klyro-client-settings-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(klyro-client-settings-test PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME klyro-client-settings-test COMMAND klyro-client-settings-test)

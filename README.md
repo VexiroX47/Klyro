@@ -269,9 +269,10 @@ Profile updates accept `avatarColor` values `blue`, `purple`, `green`, or `red`.
 ## Klyro Studio
 
 Open **STUDIO** from the client sidebar to edit a project. The top-down X/Z scene
-view supports adding and deleting parts, selecting and dragging them, and
-adjusting position, size, Y rotation, and color in Properties. Explorer scrolls
-through the scene parts. Project files are saved under
+view supports adding parts, spawn points, and damage hazards; selecting and
+dragging objects; and adjusting position, size, Y rotation, and color in
+Properties. Ctrl+Z/Y undo and redo scene edits, while Ctrl+C/V copies and pastes
+the selected object. Explorer scrolls through the scene objects. Project files are saved under
 `Documents/KlyroStudio` as `.klyro.json` files. **PUBLISH** creates or updates a
 server-hosted Studio game; **LOAD CLOUD** reloads its saved scene. Use **CREATE
 > MY GAMES > EDIT** to open an owned published Studio project.
@@ -296,8 +297,34 @@ color("Platform", 0.2, 0.7, 0.4)
 ```
 
 `print` takes one string. `part` takes a name, position (x/y/z), and size
-(x/y/z); `move`, `resize`, `rotate`, and `color` take a part name followed by
-three numbers. Lines beginning with `--` are comments.
+(x/y/z); `move`, `resize`, `rotate`, and `color` take an object name followed by
+three numbers. `set` and `add` assign and update numeric variables, which can be
+used in numeric arguments; `printVar` prints a variable. `function`, `end`, and
+`call` define and run named groups of statements. `spawn` marks an object as a
+spawn point, and `hazard` makes it damage players on contact (damage 1–100):
+
+```text
+set("width", 8)
+part("Platform", 0, 0, 0, width, 1, 8)
+hazard("Platform", 25)
+function("welcome")
+print("Watch your step")
+end()
+after(3, "welcome")
+onTouch("Platform", "welcome")
+```
+
+Lines beginning with `--` are comments. Script execution is transactional:
+errors leave the project unchanged. Recursion, variable count, and expanded
+statement count are bounded. `after(seconds, "function")` schedules a bounded
+one-shot callback, and `onTouch("object", "function")` calls a function when the
+player first touches that object during a local play test. Event callbacks can
+change the local preview scene and print to chat; they do not synchronize
+runtime edits to other players.
+
+The client **Settings** page stores camera sensitivity, field of view,
+shift-lock preference, and movement/jump/sprint key bindings in the user's
+settings directory. These controls are local to the client.
 
 ## Cloudflare Workers deployment
 

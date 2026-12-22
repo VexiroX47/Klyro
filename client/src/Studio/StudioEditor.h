@@ -8,6 +8,8 @@
 #include <functional>
 #include <string>
 
+#include "StudioHistory.h"
+
 struct StudioEditor
 {
     enum class Action { None, Save, SaveAndExit, Load, Publish, PlayTest, Exit };
@@ -17,6 +19,12 @@ struct StudioEditor
     int selected = -1;
 
     void MarkSaved(const StudioProject& p) { saved = p; }
+    void MarkLoaded(const StudioProject& p)
+    {
+        saved = p;
+        history.Reset();
+        dragHistoryRecorded = false;
+    }
 
     static glm::mat4 Rotation(const glm::vec3& r)
     {
@@ -33,6 +41,7 @@ struct StudioEditor
         if (!active)
         {
             active = true; saved = project; selected = -1; popup = 0; drag = -1;
+            history.Reset();
             camera.position = {8, 8, 12}; camera.yaw = -124; camera.pitch = -28;
         }
         const float w = static_cast<float>(window.GetWidth());
@@ -44,6 +53,70 @@ struct StudioEditor
         const bool inView = mouse.x > left && mouse.x < w - right && mouse.y > top;
         auto count = [&] { return static_cast<int>(project.parts.size()); };
         if (selected >= count()) selected = -1;
+        auto addObject = [&](const std::string& kind)
+        {
+            if (count() >= 256)
+                return;
+            history.Record(project);
+            int suffix = 1;
+            std::string name;
+            do name = kind + std::to_string(suffix++);
+            while (std::any_of(project.parts.begin(), project.parts.end(),
+                               [&](const StudioPart& part) { return part.name == name; }));
+
+            const glm::vec3 at = camera.position + camera.Forward() * 10.0f;
+            StudioPart part;
+            part.name = std::move(name);
+            part.position = {at.x, std::max(1.0f, at.y), at.z};
+            part.size = glm::vec3(2.0f);
+            part.kind = kind;
+            if (kind == "Hazard")
+            {
+                part.color = {0.9f, 0.18f, 0.15f};
+                part.damage = 25;
+            }
+            else if (kind == "Spawn")
+            {
+                part.color = {0.2f, 0.75f, 0.38f};
+            }
+            project.parts.push_back(std::move(part));
+            selected = count() - 1;
+        };
+
+        const bool controlDown =
+            window.IsKeyDown(GLFW_KEY_LEFT_CONTROL) ||
+            window.IsKeyDown(GLFW_KEY_RIGHT_CONTROL);
+        const bool undoDown = controlDown && window.IsKeyDown(GLFW_KEY_Z);
+        const bool redoDown = controlDown && window.IsKeyDown(GLFW_KEY_Y);
+        const bool copyDown = controlDown && window.IsKeyDown(GLFW_KEY_C);
+        const bool pasteDown = controlDown && window.IsKeyDown(GLFW_KEY_V);
+        if (undoDown && !undoWasDown)
+        {
+            if (history.Undo(project))
+            {
+                selected = -1;
+                drag = -1;
+            }
+        }
+        if (redoDown && !redoWasDown)
+        {
+            if (history.Redo(project))
+            {
+                selected = -1;
+                drag = -1;
+            }
+        }
+        if (copyDown && !copyWasDown)
+            history.Copy(project, selected);
+        if (pasteDown && !pasteWasDown && history.CanPaste(project))
+        {
+            history.Record(project);
+            selected = history.Paste(project);
+        }
+        undoWasDown = undoDown;
+        redoWasDown = redoDown;
+        copyWasDown = copyDown;
+        pasteWasDown = pasteDown;
 
         // Camera: hold right mouse to look, WASD to fly, E/Q for up/down
         const bool looking = !popup && window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT);
@@ -115,6 +188,7 @@ struct StudioEditor
                 if (click && !popup && inView && !usedClick && nearest < 9 * ui)
                 {
                     drag = a; usedClick = true;
+                    dragHistoryRecorded = false;
                     startMouse = mouse;
                     startValue = mode == 1 ? p.position[a] : p.rotation[a];
                     screenAxis = (end - centre) / len;   // pixels per world unit
@@ -128,11 +202,31 @@ struct StudioEditor
                     glm::dot(screenAxis, screenAxis);
                 if (snapEnabled)
                     value = std::round(value / snapSize) * snapSize;
-                p.position[drag] = std::clamp(value, -10000.0f, 10000.0f);
+                value = std::clamp(value, -10000.0f, 10000.0f);
+                if (value != p.position[drag])
+                {
+                    if (!dragHistoryRecorded)
+                    {
+                        history.Record(project);
+                        dragHistoryRecorded = true;
+                    }
+                    p.position[drag] = value;
+                }
             }
             if (drag >= 0 && mode == 2)
-                p.rotation[drag] = std::fmod(startValue + turnSign * glm::degrees(
+            {
+                const float value = std::fmod(startValue + turnSign * glm::degrees(
                     std::atan2(mouse.y - centre.y, mouse.x - centre.x) - startAngle), 360.0f);
+                if (value != p.rotation[drag])
+                {
+                    if (!dragHistoryRecorded)
+                    {
+                        history.Record(project);
+                        dragHistoryRecorded = true;
+                    }
+                    p.rotation[drag] = value;
+                }
+            }
         }
 
         // ---- Click a part in the 3D view ----
@@ -164,20 +258,11 @@ struct StudioEditor
         hud.Rect(w - right, top, right, h - top, panel);
         auto bar = [&](int i, const char* label)
         { return !popup && Button(hud, 8 * ui + i * 112 * ui, 9 * ui, 106 * ui, 32 * ui, label); };
-        if (bar(0, "Add part") && count() < 256)
-        {
-            int n = count();
-            std::string name;
-            do name = "Part" + std::to_string(++n);
-            while (std::any_of(project.parts.begin(), project.parts.end(),
-                               [&](const StudioPart& p) { return p.name == name; }));
-            const glm::vec3 at = camera.position + camera.Forward() * 10.0f;
-            project.parts.push_back({name, {at.x, std::max(1.0f, at.y), at.z}, glm::vec3(2)});
-            selected = count() - 1;
-        }
+        if (bar(0, "Add part")) addObject("Part");
         const bool del = window.IsKeyDown(GLFW_KEY_DELETE);
         if ((bar(1, "Delete") || (del && !delWasDown && !popup)) && selected >= 0)
         {
+            history.Record(project);
             project.parts.erase(project.parts.begin() + selected);
             selected = -1;
         }
@@ -188,28 +273,33 @@ struct StudioEditor
         if (bar(5, "Play test")) action = Action::PlayTest;
         if (bar(6, "Duplicate") && selected >= 0 && count() < 256)
         {
-            StudioPart copy = project.parts[selected];
-            int suffix = 2;
-            std::string base = copy.name + "_copy";
-            copy.name = base;
-            while (std::any_of(project.parts.begin(), project.parts.end(),
-                               [&](const StudioPart& p) { return p.name == copy.name; }))
-                copy.name = base + "_" + std::to_string(suffix++);
-            copy.position.x += snapSize;
-            project.parts.push_back(std::move(copy));
-            selected = count() - 1;
+            if (history.Copy(project, selected) && history.CanPaste(project))
+            {
+                history.Record(project);
+                selected = history.Paste(project);
+            }
         }
         if (bar(7, snapEnabled ? "Snap: 0.5" : "Snap: Off"))
             snapEnabled = !snapEnabled;
         if (!popup && Button(hud, w - 90 * ui, 9 * ui, 82 * ui, 32 * ui, "Exit")) popup = 2;
 
         hud.DrawText("Toolbox", 12 * ui, top + 12 * ui, 18 * ui, glm::vec3(1));
+        hud.DrawText("Objects", 12 * ui, top + 176 * ui, 15 * ui,
+                     glm::vec3(.72f, .82f, 1.0f));
+        if (!popup && Button(hud, 10 * ui, top + 198 * ui, 150 * ui, 30 * ui,
+                             "Add spawn point"))
+            addObject("Spawn");
+        if (!popup && Button(hud, 10 * ui, top + 232 * ui, 150 * ui, 30 * ui,
+                             "Add hazard"))
+            addObject("Hazard");
         const char* modes[3] = {"Look around (1)", "Move (2)", "Rotate (3)"};
         for (int i = 0; i < 3; ++i)
             if (!popup && Button(hud, 10 * ui, top + (42 + i * 40) * ui, 150 * ui, 34 * ui,
                                  modes[i], mode == i)) mode = i;
         hud.DrawText("Right mouse: look", 12 * ui, h - 70 * ui, 13 * ui, glm::vec3(.7f));
         hud.DrawText("WASD fly, Q/E down/up", 12 * ui, h - 50 * ui, 13 * ui, glm::vec3(.7f));
+        hud.DrawText("Ctrl+Z/Y undo/redo, Ctrl+C/V copy/paste",
+                     12 * ui, h - 92 * ui, 13 * ui, glm::vec3(.7f));
         hud.DrawText(status.substr(0, 90), left + 10 * ui, h - 24 * ui, 14 * ui, glm::vec3(1));
 
         const float x = w - right + 10 * ui;
@@ -228,6 +318,8 @@ struct StudioEditor
         if (selected >= 0)
         {
             StudioPart& p = project.parts[selected];
+            hud.DrawText(p.kind, x + 150 * ui, y, 14 * ui,
+                         glm::vec3(.75f, .84f, 1.0f));
             struct Group { const char* title; glm::vec3* v; float step, lo, hi; };
             const Group groups[] = {{"Position", &p.position, .5f, -10000, 10000},
                                     {"Size", &p.size, .5f, .05f, 1000},
@@ -246,7 +338,25 @@ struct StudioEditor
                     if (Button(hud, x + 150 * ui, y, 46 * ui, 19 * ui, "-")) change = -g.step;
                     if (Button(hud, x + 200 * ui, y, 46 * ui, 19 * ui, "+")) change = g.step;
                     if (!popup && change != 0)
+                    {
+                        history.Record(project);
                         (*g.v)[a] = std::clamp((*g.v)[a] + change, g.lo, g.hi);
+                    }
+                }
+            }
+            if (p.kind == "Hazard")
+            {
+                hud.DrawText("Hazard damage: " + std::to_string(p.damage),
+                             x, y + 3 * ui, 14 * ui, glm::vec3(.9f));
+                float change = 0.0f;
+                if (Button(hud, x + 150 * ui, y, 46 * ui, 19 * ui, "-"))
+                    change = -1.0f;
+                if (Button(hud, x + 200 * ui, y, 46 * ui, 19 * ui, "+"))
+                    change = 1.0f;
+                if (!popup && change != 0.0f)
+                {
+                    history.Record(project);
+                    p.damage = std::clamp(p.damage + static_cast<int>(change), 1, 100);
                 }
             }
         }
@@ -291,8 +401,11 @@ struct StudioEditor
 private:
     int mode = 1, popup = 0, drag = -1, first = 0;
     bool click = false, popupShown = false, delWasDown = false, wasLooking = false;
+    bool undoWasDown = false, redoWasDown = false;
+    bool copyWasDown = false, pasteWasDown = false, dragHistoryRecorded = false;
     bool snapEnabled = false;
     const float snapSize = 0.5f;
+    StudioHistory history;
     float loading = 0;
     float ui = 1, startValue = 0, startAngle = 0, turnSign = 1;
     glm::vec2 mouse{0}, startMouse{0}, screenAxis{0}, screen{1};

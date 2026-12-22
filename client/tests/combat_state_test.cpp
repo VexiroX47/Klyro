@@ -1,5 +1,8 @@
 #include "Scene/CombatState.h"
 
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <cmath>
 

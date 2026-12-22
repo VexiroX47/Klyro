@@ -13,6 +13,8 @@ struct StudioPart
     glm::vec3 size{1.0f};
     glm::vec3 rotation{0.0f};
     glm::vec3 color{0.25f, 0.62f, 0.9f};
+    std::string kind = "Part";
+    int damage = 0;
 };
 
 struct StudioProject

@@ -148,7 +148,10 @@ bool ValidateProject(const StudioProject& project, std::string& error)
             !ValidVector(part.position, -10000.0f, 10000.0f) ||
             !ValidVector(part.size, 0.05f, 1000.0f) ||
             !ValidVector(part.rotation, -36000.0f, 36000.0f) ||
-            !ValidVector(part.color, 0.0f, 1.0f))
+            !ValidVector(part.color, 0.0f, 1.0f) ||
+            (part.kind != "Part" && part.kind != "Spawn" && part.kind != "Hazard") ||
+            part.damage < 0 || part.damage > 100 ||
+            (part.kind == "Hazard" && part.damage == 0))
         {
             error = "A scene part has invalid values";
             return false;
@@ -178,6 +181,8 @@ nlohmann::json StudioProject::ToJson() const
             {"size", {part.size.x, part.size.y, part.size.z}},
             {"rotation", {part.rotation.x, part.rotation.y, part.rotation.z}},
             {"color", {part.color.x, part.color.y, part.color.z}},
+            {"kind", part.kind},
+            {"damage", part.damage},
         });
     }
 
@@ -231,6 +236,30 @@ bool StudioProject::FromJson(const nlohmann::json& data, StudioProject& project,
         }
         StudioPart part;
         part.name = item["name"].get<std::string>();
+        if (item.contains("kind"))
+        {
+            if (!item["kind"].is_string())
+            {
+                error = "Project scene part kind must be text";
+                return false;
+            }
+            part.kind = item["kind"].get<std::string>();
+        }
+        if (item.contains("damage"))
+        {
+            if (!item["damage"].is_number_integer())
+            {
+                error = "Project scene part damage must be an integer";
+                return false;
+            }
+            const long long damage = item["damage"].get<long long>();
+            if (damage < 0 || damage > 100)
+            {
+                error = "Project scene part damage is out of range";
+                return false;
+            }
+            part.damage = static_cast<int>(damage);
+        }
         if (!ReadVector(item, "position", part.position) ||
             !ReadVector(item, "size", part.size) ||
             !ReadVector(item, "rotation", part.rotation) ||

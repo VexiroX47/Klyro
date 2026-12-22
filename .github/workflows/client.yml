@@ -77,6 +77,9 @@ jobs:
         env:
           KLYRO_CLIENT_VERSION: ${{ inputs.client-version }}
 
+      - name: Run focused client tests
+        run: ctest --test-dir build/client --output-on-failure
+
       - name: Package client
         shell: pwsh
         run: |

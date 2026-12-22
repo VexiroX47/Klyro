@@ -4,6 +4,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -41,6 +42,7 @@
 #include "Scene/CombatState.h"
 #include "Net/ApiClient.h"
 #include "Core/AuthSessionStore.h"
+#include "Core/ClientSettings.h"
 #include "Core/UpdateChecker.h"
 #include "Core/UltimateAntiCheatRuntime.h"
 #include "Studio/StudioProject.h"
@@ -53,6 +55,8 @@ struct WorldBlock
     glm::vec3 size;
     glm::vec3 color;
     glm::vec3 rotation{0.0f};
+    int hazardDamage = 0;
+    std::string name;
 };
 
 static glm::mat4 BlockMatrix(const WorldBlock& block)
@@ -266,6 +270,9 @@ static int RunApp()
                 part.position - glm::vec3(0.0f, part.size.y * 0.5f, 0.0f);
             addGameBlock(blockPosition, part.size, part.color);
             gameBlocks.back().rotation = part.rotation;
+            gameBlocks.back().hazardDamage =
+                part.kind == "Hazard" ? part.damage : 0;
+            gameBlocks.back().name = part.name;
 
             const glm::vec3 half = part.size * 0.5f;
             colliders.back() = {
@@ -273,7 +280,8 @@ static int RunApp()
                 {blockPosition.x + half.x, blockPosition.y + part.size.y,
                  blockPosition.z + half.z},
             };
-            if (!hasSpawn && (part.name == "SpawnPlatform" || part.name == "Spawn"))
+            if (!hasSpawn && (part.kind == "Spawn" ||
+                              part.name == "SpawnPlatform" || part.name == "Spawn"))
             {
                 spawn = part.position + glm::vec3(0.0f, part.size.y * 0.5f, 0.0f);
                 hasSpawn = true;
@@ -291,6 +299,7 @@ static int RunApp()
 
     CombatState combatState;
     glm::vec3 combatSpawnPosition{0.0f, 0.0f, 9.0f};
+    float hazardDamageCooldown = 0.0f;
     const char* configuredApiUrl = std::getenv("KLYRO_API_URL");
     const std::string apiUrl = configuredApiUrl
         ? configuredApiUrl
@@ -389,6 +398,9 @@ static int RunApp()
     std::string gameDescriptionInput;
     int pageTextField = -1;
     StudioProject studioProject = CreateDefaultStudioProject();
+    StudioProject activeStudioProject;
+    KlyroScriptRuntime activeStudioScriptRuntime;
+    bool activeStudioScript = false;
     int studioSelectedPart = 0;
     int studioExplorerScroll = 0;
     int studioScriptScroll = 0;
@@ -399,15 +411,33 @@ static int RunApp()
     bool marketplaceSelected = false;
     std::string pageStatus;
     bool pageStatusIsError = false;
+    ClientSettings clientSettings;
+    std::string settingsError;
+    if (!LoadClientSettings(clientSettings, settingsError))
+    {
+        pageStatus = "Settings could not be loaded: " + settingsError;
+        pageStatusIsError = true;
+    }
+    auto saveClientSettings = [&]()
+    {
+        std::string error;
+        if (!SaveClientSettings(clientSettings, error))
+        {
+            pageStatus = "Settings could not be saved: " + error;
+            pageStatusIsError = true;
+            return;
+        }
+        pageStatus = "Settings saved";
+        pageStatusIsError = false;
+    };
 
     // --- In-game menu + chat (Roblox style) ---
     bool menuOpen = false;
     int menuTab = 1;
     int menuPlayerScroll = 0;
-    bool shiftLockEnabled = false;
     bool shiftMouseLocked = true;
-    float cameraSensitivity = 0.10f;
-    float cameraFov = 70.0f;
+    int rebindingAction = -1;
+    std::array<bool, GLFW_KEY_LAST + 1> previousBindingKeys{};
     bool chatOpen = false;           // chat box open and taking keyboard input
     bool cursorCaptured = false;     // mirrors window.SetCursorCaptured so we only call it on changes
     bool slashWasDown = false;
@@ -471,6 +501,9 @@ static int RunApp()
         blockSandboxMode = false;
         activeGameGenre.clear();
         remoteAvatars.clear();
+        activeStudioScript = false;
+        activeStudioScriptRuntime = KlyroScriptRuntime{};
+        activeStudioProject = StudioProject{};
         std::string error;
         {
             std::lock_guard<std::mutex> lock(multiplayerMutex);
@@ -560,10 +593,32 @@ static int RunApp()
         player.camera.pitch = 0.0f;
         combatSpawnPosition = spawnPosition;
         combatState.Reset();
+        hazardDamageCooldown = 0.0f;
         pageStatus.clear();
         homeScreen = false;
         menuOpen = false;
         chatOpen = false;
+    };
+
+    auto runStudioCallback = [&](const std::string& functionName)
+    {
+        const KlyroScriptResult result = RunKlyroScriptFunction(
+            activeStudioProject, activeStudioScriptRuntime, functionName);
+        if (!result.ok)
+        {
+            pageStatus = "KlyroScript event error: " + result.error;
+            pageStatusIsError = true;
+            return false;
+        }
+        if (!result.output.empty())
+        {
+            chatLog.push_back(result.output.substr(0, 400));
+            if (chatLog.size() > 100)
+                chatLog.erase(chatLog.begin());
+            chatShowTimer = 4.0f;
+        }
+        combatSpawnPosition = buildStudioWorld(activeStudioProject);
+        return true;
     };
 
     auto launchGame = [&](long long gameId, bool includeDeviceIdentifier)
@@ -1235,7 +1290,7 @@ static int RunApp()
                     loaded.publishedGameId = studioProject.publishedGameId;
                     studioProject = std::move(loaded);
                     studioEditor.selected = -1;
-                    studioEditor.MarkSaved(studioProject);
+                    studioEditor.MarkLoaded(studioProject);
                     pageStatus = "Project loaded";
                 }
                 else pageStatus = error;
@@ -1244,15 +1299,24 @@ static int RunApp()
             else if (action == Action::PlayTest)
             {
                 StudioProject testProject = studioProject;
-                const KlyroScriptResult result = RunKlyroScript(testProject);
+                KlyroScriptRuntime scriptRuntime;
+                const KlyroScriptResult result =
+                    RunKlyroScript(testProject, &scriptRuntime);
                 if (result.ok)
                 {
                     activeGameId = 0;
                     activeGameGenre = "Studio";
-                    enterGame(buildStudioWorld(testProject));
+                    activeStudioProject = std::move(testProject);
+                    activeStudioScriptRuntime = std::move(scriptRuntime);
+                    activeStudioScript = true;
+                    enterGame(buildStudioWorld(activeStudioProject));
                     character.SetShirtColor(AvatarColor(api.CurrentUser().avatarColor));
                 }
-                else pageStatus = "KlyroScript error: " + result.error;
+                else
+                {
+                    pageStatus = "KlyroScript error: " + result.error;
+                    pageStatusIsError = true;
+                }
             }
             window.SwapBuffers();
             continue;
@@ -1342,7 +1406,13 @@ static int RunApp()
         bool escapeDown = window.IsKeyDown(GLFW_KEY_ESCAPE);
         if (escapeDown && !escapeWasDown && !homeScreen)
         {
-            if (chatOpen)
+            if (rebindingAction >= 0)
+            {
+                rebindingAction = -1;
+                pageStatus = "Key binding cancelled";
+                pageStatusIsError = false;
+            }
+            else if (chatOpen)
             {
                 chatOpen = false;
             }
@@ -1469,9 +1539,11 @@ static int RunApp()
                          inside(menuSettingsToggleX, menuSettingsToggleY,
                                 120.0f * ui, 32.0f * ui))
                 {
-                    shiftLockEnabled = !shiftLockEnabled;
-                    if (shiftLockEnabled)
+                    clientSettings.shiftLockEnabled =
+                        !clientSettings.shiftLockEnabled;
+                    if (clientSettings.shiftLockEnabled)
                         shiftMouseLocked = true;
+                    saveClientSettings();
                 }
                 else if (menuTab == 2)
                 {
@@ -1482,13 +1554,48 @@ static int RunApp()
                     const float minusX = screenWidth - menuMargin - 92.0f * ui;
                     const float plusX = screenWidth - menuMargin - 44.0f * ui;
                     if (inside(minusX, sensitivityRowY, controlW, controlH))
-                        cameraSensitivity = std::clamp(cameraSensitivity - 0.01f, 0.02f, 0.30f);
+                    {
+                        clientSettings.mouseSensitivity = std::clamp(
+                            clientSettings.mouseSensitivity - 0.01f, 0.02f, 0.30f);
+                        saveClientSettings();
+                    }
                     else if (inside(plusX, sensitivityRowY, controlW, controlH))
-                        cameraSensitivity = std::clamp(cameraSensitivity + 0.01f, 0.02f, 0.30f);
+                    {
+                        clientSettings.mouseSensitivity = std::clamp(
+                            clientSettings.mouseSensitivity + 0.01f, 0.02f, 0.30f);
+                        saveClientSettings();
+                    }
                     else if (inside(minusX, fovRowY, controlW, controlH))
-                        cameraFov = std::clamp(cameraFov - 5.0f, 50.0f, 100.0f);
+                    {
+                        clientSettings.fieldOfView = std::clamp(
+                            clientSettings.fieldOfView - 5.0f, 50.0f, 100.0f);
+                        saveClientSettings();
+                    }
                     else if (inside(plusX, fovRowY, controlW, controlH))
-                        cameraFov = std::clamp(cameraFov + 5.0f, 50.0f, 100.0f);
+                    {
+                        clientSettings.fieldOfView = std::clamp(
+                            clientSettings.fieldOfView + 5.0f, 50.0f, 100.0f);
+                        saveClientSettings();
+                    }
+                    else
+                    {
+                        const float bindingStartY = menuSettingsRowY + 174.0f * ui;
+                        const float bindingX = screenWidth - menuMargin - 130.0f * ui;
+                        for (int action = 0; action < 6; ++action)
+                        {
+                            const float bindingY =
+                                bindingStartY + static_cast<float>(action) * 36.0f * ui;
+                            if (!inside(bindingX, bindingY, 130.0f * ui, 30.0f * ui))
+                                continue;
+                            rebindingAction = action;
+                            for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key)
+                                previousBindingKeys[static_cast<size_t>(key)] =
+                                    window.IsKeyDown(key);
+                            pageStatus = "Press a key to bind; Escape cancels";
+                            pageStatusIsError = false;
+                            break;
+                        }
+                    }
                 }
                 mousePressed = false;
             }
@@ -1509,6 +1616,55 @@ static int RunApp()
                     chatInput.clear();
                 }
                 mousePressed = false;
+            }
+        }
+
+        if (rebindingAction >= 0)
+        {
+            if (!menuOpen || menuTab != 2)
+            {
+                rebindingAction = -1;
+            }
+            else
+            {
+                int pressedKey = -1;
+                for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key)
+                {
+                    const size_t index = static_cast<size_t>(key);
+                    const bool down = window.IsKeyDown(key);
+                    if (down && !previousBindingKeys[index] && pressedKey < 0)
+                        pressedKey = key;
+                    previousBindingKeys[index] = down;
+                }
+
+                if (pressedKey >= 0)
+                {
+                    ClientSettings candidate = clientSettings;
+                    switch (rebindingAction)
+                    {
+                    case 0: candidate.moveForwardKey = pressedKey; break;
+                    case 1: candidate.moveBackwardKey = pressedKey; break;
+                    case 2: candidate.moveLeftKey = pressedKey; break;
+                    case 3: candidate.moveRightKey = pressedKey; break;
+                    case 4: candidate.jumpKey = pressedKey; break;
+                    case 5: candidate.sprintKey = pressedKey; break;
+                    default: break;
+                    }
+
+                    ClientSettings validated;
+                    std::string error;
+                    if (ClientSettings::FromJson(candidate.ToJson(), validated, error))
+                    {
+                        clientSettings = validated;
+                        saveClientSettings();
+                    }
+                    else
+                    {
+                        pageStatus = error;
+                        pageStatusIsError = true;
+                    }
+                    rebindingAction = -1;
+                }
             }
         }
 
@@ -1616,7 +1772,7 @@ static int RunApp()
         const bool shiftDown =
             window.IsKeyDown(GLFW_KEY_LEFT_SHIFT) ||
             window.IsKeyDown(GLFW_KEY_RIGHT_SHIFT);
-        if (shiftDown && !shiftWasDown && shiftLockEnabled &&
+        if (shiftDown && !shiftWasDown && clientSettings.shiftLockEnabled &&
             !homeScreen && !menuOpen && !chatOpen)
             shiftMouseLocked = !shiftMouseLocked;
         shiftWasDown = shiftDown;
@@ -1624,26 +1780,26 @@ static int RunApp()
         // --- Mouse capture: Alt temporarily frees the cursor; Shift Lock toggles it ---
         bool altDown = window.IsKeyDown(GLFW_KEY_LEFT_ALT);
         bool wantCaptured = !homeScreen && !menuOpen && !chatOpen && !altDown &&
-                            (!shiftLockEnabled || shiftMouseLocked);
+                            (!clientSettings.shiftLockEnabled || shiftMouseLocked);
         if (wantCaptured != cursorCaptured)
         {
             window.SetCursorCaptured(wantCaptured);
             cursorCaptured = wantCaptured;
         }
-        player.camera.mouseSensitivity = cameraSensitivity;
-        player.camera.fov = cameraFov;
+        player.camera.mouseSensitivity = clientSettings.mouseSensitivity;
+        player.camera.fov = clientSettings.fieldOfView;
 
         PlayerInput input;
         if (!homeScreen && !menuOpen)    // the menu pauses the game
         {
             if (!chatOpen)               // typing in chat must not move the player
             {
-                if (window.IsKeyDown(GLFW_KEY_W)) input.move.y += 1.0f;
-                if (window.IsKeyDown(GLFW_KEY_S)) input.move.y -= 1.0f;
-                if (window.IsKeyDown(GLFW_KEY_D)) input.move.x += 1.0f;
-                if (window.IsKeyDown(GLFW_KEY_A)) input.move.x -= 1.0f;
-                input.jump = window.IsKeyDown(GLFW_KEY_SPACE);
-                input.sprint = window.IsKeyDown(GLFW_KEY_LEFT_SHIFT);
+                if (window.IsKeyDown(clientSettings.moveForwardKey)) input.move.y += 1.0f;
+                if (window.IsKeyDown(clientSettings.moveBackwardKey)) input.move.y -= 1.0f;
+                if (window.IsKeyDown(clientSettings.moveRightKey)) input.move.x += 1.0f;
+                if (window.IsKeyDown(clientSettings.moveLeftKey)) input.move.x -= 1.0f;
+                input.jump = window.IsKeyDown(clientSettings.jumpKey);
+                input.sprint = window.IsKeyDown(clientSettings.sprintKey);
             }
             if (cursorCaptured)
             {
@@ -1816,6 +1972,85 @@ static int RunApp()
         chatShowTimer = std::max(0.0f, chatShowTimer - deltaTime);
 
         combatState.Update(deltaTime);
+        if (!homeScreen && activeStudioScript)
+        {
+            for (size_t i = 0; i < activeStudioScriptRuntime.timers.size();)
+            {
+                KlyroScriptTimer& timer = activeStudioScriptRuntime.timers[i];
+                timer.remainingSeconds -= deltaTime;
+                if (timer.remainingSeconds > 0.0f)
+                {
+                    ++i;
+                    continue;
+                }
+                const std::string functionName = timer.functionName;
+                activeStudioScriptRuntime.timers.erase(
+                    activeStudioScriptRuntime.timers.begin() +
+                    static_cast<std::vector<KlyroScriptTimer>::difference_type>(i));
+                runStudioCallback(functionName);
+            }
+
+            if (!combatState.IsDead())
+            {
+                const Box playerBox{
+                    player.position - glm::vec3(player.radius, 0.0f, player.radius),
+                    player.position + glm::vec3(player.radius, player.height,
+                                                 player.radius)};
+                for (size_t eventIndex = 0;
+                     eventIndex < activeStudioScriptRuntime.touchEvents.size();
+                     ++eventIndex)
+                {
+                    const std::string partName =
+                        activeStudioScriptRuntime.touchEvents[eventIndex].partName;
+                    const std::string functionName =
+                        activeStudioScriptRuntime.touchEvents[eventIndex].functionName;
+                    bool touching = false;
+                    for (size_t i = 0; i < gameBlocks.size() && i < colliders.size(); ++i)
+                    {
+                        if (gameBlocks[i].name != partName)
+                            continue;
+                        const Box& target = colliders[i];
+                        touching =
+                            playerBox.min.x < target.max.x && playerBox.max.x > target.min.x &&
+                            playerBox.min.y <= target.max.y && playerBox.max.y > target.min.y &&
+                            playerBox.min.z < target.max.z && playerBox.max.z > target.min.z;
+                        break;
+                    }
+                    const bool entered = touching &&
+                        !activeStudioScriptRuntime.touchEvents[eventIndex].touching;
+                    activeStudioScriptRuntime.touchEvents[eventIndex].touching = touching;
+                    if (entered)
+                        runStudioCallback(functionName);
+                }
+            }
+        }
+        hazardDamageCooldown = std::max(0.0f, hazardDamageCooldown - deltaTime);
+        if (!homeScreen && !combatState.IsDead() && hazardDamageCooldown <= 0.0f)
+        {
+            const Box playerBox{
+                player.position - glm::vec3(player.radius, 0.0f, player.radius),
+                player.position + glm::vec3(player.radius, player.height,
+                                             player.radius)};
+            for (size_t i = 0; i < gameBlocks.size() && i < colliders.size(); ++i)
+            {
+                if (gameBlocks[i].hazardDamage <= 0)
+                    continue;
+                const Box& hazard = colliders[i];
+                const bool touching =
+                    playerBox.min.x < hazard.max.x && playerBox.max.x > hazard.min.x &&
+                    playerBox.min.y <= hazard.max.y && playerBox.max.y > hazard.min.y &&
+                    playerBox.min.z < hazard.max.z && playerBox.max.z > hazard.min.z;
+                if (!touching)
+                    continue;
+                combatState.TakeDamage(gameBlocks[i].hazardDamage);
+                hazardDamageCooldown = 1.0f;
+                chatLog.push_back("You were hurt by a hazard.");
+                if (chatLog.size() > 100)
+                    chatLog.erase(chatLog.begin());
+                chatShowTimer = 4.0f;
+                break;
+            }
+        }
         if (!combatState.IsDead() && player.position.y < -20.0f)
         {
             combatState.TakeDamage(CombatState::MaxHealth);
@@ -1829,6 +2064,7 @@ static int RunApp()
             player.position = combatSpawnPosition;
             player.velocity = glm::vec3(0.0f);
             combatState.Reset();
+            hazardDamageCooldown = 1.0f;
         }
 
         if (authScreen && mousePressed)
@@ -2587,7 +2823,9 @@ static int RunApp()
                     else
                     {
                         StudioProject testProject = studioProject;
-                        const KlyroScriptResult result = RunKlyroScript(testProject);
+                        KlyroScriptRuntime scriptRuntime;
+                        const KlyroScriptResult result =
+                            RunKlyroScript(testProject, &scriptRuntime);
                         studioScriptOutput = result.output;
                         if (!result.ok)
                         {
@@ -2598,7 +2836,10 @@ static int RunApp()
                         {
                             activeGameId = 0;
                             activeGameGenre = "Studio";
-                            enterGame(buildStudioWorld(testProject));
+                            activeStudioProject = std::move(testProject);
+                            activeStudioScriptRuntime = std::move(scriptRuntime);
+                            activeStudioScript = true;
+                            enterGame(buildStudioWorld(activeStudioProject));
                             character.SetShirtColor(
                                 AvatarColor(api.CurrentUser().avatarColor));
                         }
@@ -3266,7 +3507,7 @@ static int RunApp()
                                          : rowColor,
                              1.0f);
                     hud.DrawTextCentered(
-                        shiftLockEnabled ? "ON" : "OFF",
+                        clientSettings.shiftLockEnabled ? "ON" : "OFF",
                         menuSettingsToggleX + 60.0f * ui,
                         menuSettingsToggleY + 10.0f * ui,
                         12.0f * ui, glm::vec3(0.95f));
@@ -3281,7 +3522,8 @@ static int RunApp()
                                  menuMargin, sensitivityRowY + 6.0f * ui,
                                  15.0f * ui, glm::vec3(0.94f));
                     hud.DrawTextCentered(
-                        std::to_string(static_cast<int>(cameraSensitivity * 100.0f)),
+                        std::to_string(static_cast<int>(
+                            clientSettings.mouseSensitivity * 100.0f)),
                         minusX - 54.0f * ui,
                         sensitivityRowY + 7.0f * ui,
                         13.0f * ui, glm::vec3(0.78f));
@@ -3298,7 +3540,7 @@ static int RunApp()
                                  menuMargin, fovRowY + 6.0f * ui,
                                  15.0f * ui, glm::vec3(0.94f));
                     hud.DrawTextCentered(
-                        std::to_string(static_cast<int>(cameraFov)),
+                        std::to_string(static_cast<int>(clientSettings.fieldOfView)),
                         minusX - 54.0f * ui,
                         fovRowY + 7.0f * ui,
                         13.0f * ui, glm::vec3(0.78f));
@@ -3310,6 +3552,61 @@ static int RunApp()
                     hud.DrawTextCentered("+", plusX + controlW * 0.5f,
                                          fovRowY + 7.0f * ui, 16.0f * ui,
                                          glm::vec3(0.95f));
+
+                    const float bindingStartY = menuSettingsRowY + 174.0f * ui;
+                    const float bindingX = screenWidth - menuMargin - 130.0f * ui;
+                    const char* bindingLabels[] = {
+                        "Move forward", "Move backward", "Move left",
+                        "Move right", "Jump", "Sprint",
+                    };
+                    const int bindingKeys[] = {
+                        clientSettings.moveForwardKey,
+                        clientSettings.moveBackwardKey,
+                        clientSettings.moveLeftKey,
+                        clientSettings.moveRightKey,
+                        clientSettings.jumpKey,
+                        clientSettings.sprintKey,
+                    };
+                    auto keyName = [](int key)
+                    {
+                        if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z)
+                            return std::string(1, static_cast<char>(
+                                'A' + key - GLFW_KEY_A));
+                        if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9)
+                            return std::string(1, static_cast<char>(
+                                '0' + key - GLFW_KEY_0));
+                        if (key == GLFW_KEY_SPACE) return std::string("SPACE");
+                        if (key == GLFW_KEY_LEFT_SHIFT) return std::string("L-SHIFT");
+                        if (key == GLFW_KEY_RIGHT_SHIFT) return std::string("R-SHIFT");
+                        if (key == GLFW_KEY_TAB) return std::string("TAB");
+                        if (key == GLFW_KEY_ENTER) return std::string("ENTER");
+                        if (key == GLFW_KEY_BACKSPACE) return std::string("BACKSPACE");
+                        return std::string("KEY ") + std::to_string(key);
+                    };
+                    hud.DrawText("CONTROLS - click a binding, then press a key",
+                                 menuMargin, bindingStartY - 18.0f * ui,
+                                 12.0f * ui, glm::vec3(0.62f, 0.72f, 0.88f));
+                    for (int action = 0; action < 6; ++action)
+                    {
+                        const float bindingY =
+                            bindingStartY + static_cast<float>(action) * 36.0f * ui;
+                        const bool waiting = rebindingAction == action;
+                        hud.DrawText(bindingLabels[action], menuMargin,
+                                     bindingY + 7.0f * ui, 13.0f * ui,
+                                     glm::vec3(0.90f));
+                        hud.Rect(bindingX, bindingY, 130.0f * ui, 30.0f * ui,
+                                 waiting ? glm::vec3(0.24f, 0.36f, 0.58f)
+                                         : rowColor);
+                        hud.DrawTextCentered(
+                            waiting ? "PRESS KEY" : keyName(bindingKeys[action]),
+                            bindingX + 65.0f * ui, bindingY + 8.0f * ui,
+                            12.0f * ui, glm::vec3(0.95f));
+                    }
+                    if (!pageStatus.empty())
+                        hud.DrawText(pageStatus.substr(0, 90), menuMargin,
+                                     screenHeight - 22.0f * ui, 11.0f * ui,
+                                     pageStatusIsError ? glm::vec3(1.0f, 0.42f, 0.36f)
+                                                       : glm::vec3(0.64f, 0.84f, 0.68f));
                 }
                 else if (menuTab == 3)
                 {
@@ -3432,7 +3729,7 @@ static int RunApp()
             }
 
             // Small hint at the bottom left
-            if (shiftLockEnabled)
+            if (clientSettings.shiftLockEnabled)
             {
                 hud.DrawText(cursorCaptured ? "SHIFT TO UNLOCK MOUSE" : "SHIFT TO LOCK MOUSE",
                              12.0f * ui,
