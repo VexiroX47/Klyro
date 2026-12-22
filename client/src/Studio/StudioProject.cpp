@@ -252,12 +252,14 @@ StudioProject CreateDefaultStudioProject()
 {
     StudioProject project;
     project.parts.push_back({
-        "SpawnPlatform", {0.0f, -0.5f, 0.0f}, {8.0f, 1.0f, 8.0f},
-        glm::vec3(0.0f), {0.25f, 0.62f, 0.9f},
+        "SpawnPlatform", glm::vec3(0.0f, -0.5f, 0.0f),
+        glm::vec3(8.0f, 1.0f, 8.0f), glm::vec3(0.0f),
+        glm::vec3(0.25f, 0.62f, 0.9f),
     });
     project.parts.push_back({
-        "Part", {3.0f, 0.5f, 0.0f}, {2.0f, 2.0f, 2.0f},
-        glm::vec3(0.0f), {0.9f, 0.48f, 0.22f},
+        "Part", glm::vec3(3.0f, 0.5f, 0.0f),
+        glm::vec3(2.0f, 2.0f, 2.0f), glm::vec3(0.0f),
+        glm::vec3(0.9f, 0.48f, 0.22f),
     });
     project.script =
         "-- KlyroScript runs safely when you press Play or Run.\n"
