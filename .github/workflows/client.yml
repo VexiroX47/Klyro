@@ -1,6 +1,16 @@
 name: Build Windows client
 
 on:
+  workflow_call:
+    inputs:
+      client-version:
+        description: Version to embed in the Windows build
+        required: false
+        type: string
+      source-ref:
+        description: Commit to build
+        required: false
+        type: string
   push:
     branches:
       - main
@@ -20,6 +30,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
 
       - name: Cache vcpkg binary packages
         uses: actions/cache@v4
@@ -46,15 +58,14 @@ jobs:
             throw "Visual C++ build tools were not found"
           }
 
-          $versionMatch = Select-String -Path client/CMakeLists.txt -Pattern 'project\(KlyroClient VERSION ([0-9]+\.[0-9]+\.([0-9]+))'
-          if (-not $versionMatch) {
-            throw "Could not read the client version"
+          $clientVersion = $env:KLYRO_CLIENT_VERSION
+          if (-not $clientVersion) {
+            $versionMatch = Select-String -Path client/CMakeLists.txt -Pattern 'project\(KlyroClient VERSION ([0-9]+\.[0-9]+\.[0-9]+)'
+            if (-not $versionMatch) {
+              throw "Could not read the client version"
+            }
+            $clientVersion = $versionMatch.Matches[0].Groups[1].Value
           }
-          $versionParts = $versionMatch.Matches[0].Groups[1].Value.Split('.')
-          if ($env:GITHUB_REF -eq 'refs/heads/main' -or $env:GITHUB_REF -eq 'refs/heads/master') {
-            $versionParts[2] = ([int]$versionParts[2] + [int]$env:GITHUB_RUN_NUMBER).ToString()
-          }
-          $clientVersion = $versionParts -join '.'
 
           $vsDevCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
           $configure = "cmake -S client -B build/client -G `"NMake Makefiles`" -DCMAKE_BUILD_TYPE=Release -DKLYRO_CLIENT_VERSION=$clientVersion -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
@@ -63,6 +74,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+        env:
+          KLYRO_CLIENT_VERSION: ${{ inputs.client-version }}
 
       - name: Package client
         shell: pwsh
@@ -74,80 +87,14 @@ jobs:
           if (-not $installer) {
             throw "Klyro installer was not created"
           }
-          Copy-Item $installer.FullName build/client/package/Klyro-Setup.exe
-
-      - name: Upload client executable
-        uses: actions/upload-artifact@v4
-        with:
-          name: klyro-windows-x64
-          path: build/client/package
-          if-no-files-found: error
-
-  release:
-    name: Publish Windows release
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
-    needs: windows-client
-    runs-on: windows-latest
-    concurrency:
-      group: klyro-windows-release
-      cancel-in-progress: false
-    permissions:
-      contents: write
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Download client package
-        uses: actions/download-artifact@v4
-        with:
-          name: klyro-windows-x64
-          path: build/client/package
-
-      - name: Prepare release assets
-        id: release-assets
-        shell: pwsh
-        run: |
-          $versionMatch = Select-String -Path client/CMakeLists.txt -Pattern 'project\(KlyroClient VERSION ([0-9]+\.[0-9]+\.[0-9]+)'
-          if (-not $versionMatch) {
-            throw "Could not read the client version"
-          }
-          $versionParts = $versionMatch.Matches[0].Groups[1].Value.Split('.')
-          if ($env:GITHUB_REF -eq 'refs/heads/main' -or $env:GITHUB_REF -eq 'refs/heads/master') {
-            $versionParts[2] = ([int]$versionParts[2] + [int]$env:GITHUB_RUN_NUMBER).ToString()
-            $version = $versionParts -join '.'
-            $tag = "v$version"
-          }
-          else {
-            $version = $versionParts -join '.'
-            $tag = "v$version"
-            if ($env:GITHUB_REF_NAME -ne $tag) {
-              throw "Release tag $env:GITHUB_REF_NAME does not match client version $version"
-            }
-          }
-          if (-not (Test-Path build/client/package/Klyro-Setup.exe)) {
-            throw "Klyro setup executable is missing"
-          }
+          New-Item -ItemType Directory -Force build/client/release-assets | Out-Null
+          Copy-Item $installer.FullName build/client/release-assets/Klyro-Setup.exe
           Compress-Archive -Path build/client/package/klyro-client.exe, build/client/package/assets `
-            -DestinationPath build/client/Klyro-windows-x64.zip -Force
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding utf8
+            -DestinationPath build/client/release-assets/Klyro-windows-x64.zip -CompressionLevel Optimal
 
-      - name: Create GitHub release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release-assets.outputs.tag }}
-        run: |
-          $tag = $env:RELEASE_TAG
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "Klyro $tag" --generate-notes --target $env:GITHUB_SHA
-            if ($LASTEXITCODE -ne 0) {
-              throw "Could not create GitHub release $tag"
-            }
-          }
-          gh release upload $tag build/client/package/Klyro-Setup.exe `
-            build/client/Klyro-windows-x64.zip --clobber
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not upload Windows release assets"
-          }
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: klyro-windows-release-assets
+          path: build/client/release-assets/*
+          if-no-files-found: error

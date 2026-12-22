@@ -27,7 +27,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Windows builds launch directly into the GUI without a command prompt window
 - Windows artifacts include a portable folder and a native, self-contained `Klyro-Setup.exe` installer
 - Installed Windows clients check GitHub Releases at startup and show a branded progress window while downloading updates
-- Every push to `main` or `master` builds and publishes a versioned Windows release; matching `vX.Y.Z` tags can also publish releases
+- Pushes and pull requests build the Windows client; merged pull requests to the configured release branch can publish semantic Windows releases
 - CMake builds for the backend and Windows client
 
 ## Build
@@ -77,6 +77,101 @@ cmake --build build/client --config Release
 The Windows CMake build also produces `build/client/Klyro-Setup.exe`, a native Klyro installer that embeds the client and its assets. It offers a selectable install location, optional shortcuts, per-user installation, and an uninstall entry without an external installer framework.
 
 The client loads assets from `client/assets`. Create that directory and add the expected `Shaders`, `Models`, and `Textures` folders when running custom assets.
+
+## Conventional Commits and semantic releases
+
+The repository includes a dependency-free custom GitHub Action at
+`.github/actions/conventional-release`. It has three modes: `validate-pr`
+checks every commit through GitHub's API, `prepare-release` analyses commits
+since the latest reachable version tag, and `publish-release` creates the tag
+and GitHub Release and uploads the build artifacts. It does not use
+semantic-release, release-please, or another release automation package.
+
+Commit headers use `type(scope)!: description`; the scope and breaking marker
+are optional unless configured otherwise. For example:
+
+```text
+feat: add user authentication
+fix(api): resolve timeout
+feat(ui)!: redesign the dashboard API
+docs: update installation instructions
+```
+
+Default allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`,
+`test`, `build`, `ci`, `chore`, and `revert`. `feat` creates a minor release,
+`fix` and `perf` create patch releases, and a `!` marker or `BREAKING CHANGE:`
+footer creates a major release. The highest bump in the release range wins.
+Documentation, chores, tests, refactors, and CI-only changes do not trigger a
+release or appear in release notes by default. The `initial-version` is the
+baseline before the first automated release; the first release increments that
+baseline according to its commits.
+
+`Validate Conventional Commits` runs for opened, synchronized, reopened, and
+ready-for-review pull requests. It uses `pull_request_target` only to run the
+trusted action from the PR's base revision; it reads PR commit metadata through
+the GitHub API and does not check out or execute PR code. Invalid headers fail
+the check with the commit hash, offending header, and correction guidance.
+In **Settings > Rules > Rulesets**, target the release branch, enable required
+status checks, and select the exact `Validate Conventional Commits` check to
+prevent merging invalid PRs. The working workflow examples are
+`.github/workflows/commit-validation.yml` and
+`.github/workflows/semantic-release.yml`.
+
+The `Publish semantic release` workflow runs only after a PR is merged to the
+configured release branch. By default that branch is `main`; set the repository
+Actions variable `RELEASE_BRANCH` to change it. The workflow finds the latest
+reachable `vX.Y.Z` tag, validates the commits since that tag, calculates the
+next version, generates dated notes with commit hashes and associated PR links,
+builds the Windows client with the new version embedded, and publishes
+`Klyro-Setup.exe` and `Klyro-windows-x64.zip`. Release runs are serialized to
+avoid concurrent duplicate versions.
+
+To reuse the action from another workflow in this repository, check out a
+trusted revision and invoke the relevant mode:
+
+```yaml
+name: Validate Conventional Commits
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/conventional-release
+        with:
+          mode: validate-pr
+          token: ${{ github.token }}
+          pull-request-number: ${{ github.event.pull_request.number }}
+          release-branch: main
+          initial-version: 1.0.0
+          tag-prefix: v
+          allowed-types: feat,fix,docs,style,refactor,perf,test,build,ci,chore,revert
+          scopes-required: "false"
+          breaking-changes: "true"
+          generate-changelog: "true"
+          create-release: "true"
+```
+
+`validate-pr` requires `pull-request-number`; `prepare-release` requires a
+full `target-sha` and a full-history checkout, then exposes `next-version`,
+`changelog`, and `release-needed`; `publish-release` requires the target SHA and
+the prepared version and can upload all files from `assets-directory`.
+`create-release: "false"` still creates the version tag but does not publish a
+GitHub Release. The publish workflow needs `contents: write`; validation needs
+only `contents: read` and `pull-requests: read`. Configure repository Actions
+permissions to allow the workflow token to create releases, and protect the
+release branch with pull requests and the validation check.
 
 ## API
 

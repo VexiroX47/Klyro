@@ -1,0 +1,97 @@
+name: Publish semantic release
+
+on:
+  pull_request_target:
+    types:
+      - closed
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: semantic-release-${{ github.event.pull_request.base.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == (vars.RELEASE_BRANCH || 'main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      next-version: ${{ steps.release.outputs.next-version }}
+      changelog: ${{ steps.release.outputs.changelog }}
+      release-needed: ${{ steps.release.outputs.release-needed }}
+    steps:
+      - name: Check out merged release branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Calculate version and release notes
+        id: release
+        uses: ./.github/actions/conventional-release
+        with:
+          mode: prepare-release
+          token: ${{ github.token }}
+          target-sha: ${{ github.sha }}
+          release-branch: ${{ vars.RELEASE_BRANCH || 'main' }}
+          initial-version: 1.0.0
+          tag-prefix: v
+          allowed-types: feat,fix,docs,style,refactor,perf,test,build,ci,chore,revert
+          scopes-required: "false"
+          breaking-changes: "true"
+          generate-changelog: "true"
+          create-release: "true"
+          required-assets: Klyro-Setup.exe,Klyro-windows-x64.zip
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.release-needed == 'true'
+    uses: ./.github/workflows/client.yml
+    with:
+      client-version: ${{ needs.prepare.outputs.next-version }}
+      source-ref: ${{ github.sha }}
+
+  publish:
+    needs:
+      - prepare
+      - build
+    if: needs.prepare.outputs.release-needed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Check out trusted merged revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download Windows release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: klyro-windows-release-assets
+          path: release-assets
+
+      - name: Publish GitHub Release
+        uses: ./.github/actions/conventional-release
+        with:
+          mode: publish-release
+          token: ${{ github.token }}
+          target-sha: ${{ github.sha }}
+          next-version: ${{ needs.prepare.outputs.next-version }}
+          changelog: ${{ needs.prepare.outputs.changelog }}
+          tag-prefix: v
+          generate-changelog: "true"
+          create-release: "true"
+          assets-directory: release-assets
+          required-assets: Klyro-Setup.exe,Klyro-windows-x64.zip

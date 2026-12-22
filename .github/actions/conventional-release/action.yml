@@ -1,0 +1,73 @@
+name: Conventional Commits and Semantic Release
+description: Validate Conventional Commits and calculate or publish semantic releases
+inputs:
+  mode:
+    description: "One of: validate-pr, prepare-release, publish-release"
+    required: true
+  token:
+    description: GitHub token used for API requests
+    required: true
+  pull-request-number:
+    description: Pull request number for validate-pr
+    required: false
+  target-sha:
+    description: Trusted target commit SHA for release analysis
+    required: false
+  release-branch:
+    description: Branch that receives releases
+    required: false
+    default: main
+  initial-version:
+    description: Starting semantic version before the first release
+    required: false
+    default: 1.0.0
+  tag-prefix:
+    description: Prefix used for version tags
+    required: false
+    default: v
+  allowed-types:
+    description: Comma-separated Conventional Commit types
+    required: false
+    default: feat,fix,docs,style,refactor,perf,test,build,ci,chore,revert
+  scopes-required:
+    description: Require a scope in every commit message
+    required: false
+    default: "false"
+  breaking-changes:
+    description: Accept ! markers and BREAKING CHANGE footers
+    required: false
+    default: "true"
+  generate-changelog:
+    description: Generate release notes from release commits
+    required: false
+    default: "true"
+  create-release:
+    description: Create a GitHub Release (otherwise only create the tag)
+    required: false
+    default: "true"
+  next-version:
+    description: Version calculated by prepare-release
+    required: false
+  changelog:
+    description: Release notes calculated by prepare-release
+    required: false
+  assets-directory:
+    description: Directory containing files to attach to the release
+    required: false
+    default: release-assets
+  required-assets:
+    description: Comma-separated required release assets used to resume incomplete uploads
+    required: false
+    default: ""
+outputs:
+  next-version:
+    description: Calculated version, empty when no release is needed
+  changelog:
+    description: Generated release notes
+  release-needed:
+    description: Whether a semantic release should be published
+  release-created:
+    description: Whether this invocation created a GitHub Release
+runs:
+  using: node24
+  main: index.js
