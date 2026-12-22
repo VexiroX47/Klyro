@@ -36,23 +36,13 @@
 #include "Rendering/Hud.h"
 #include "Scene/Player.h"
 #include "Scene/Character.h"
-#include "Scene/Gun.h"
 #include "Scene/Raycast.h"
-#include "Scene/ViewModel.h"
 #include "Net/ApiClient.h"
 #include "Core/AuthSessionStore.h"
 #include "Core/UltimateAntiCheatRuntime.h"
 #include "Studio/StudioProject.h"
 #include "Studio/KlyroScript.h"
 #include "Studio/StudioEditor.h"
-
-// A mark left on a surface where a bullet hit
-struct Impact
-{
-    glm::vec3 position;
-    glm::vec3 normal;
-    float age = 0.0f;
-};
 
 struct WorldBlock
 {
@@ -290,9 +280,6 @@ static int RunApp()
         return spawn;
     };
 
-    // The gun and the hands holding it (Assets\Models\gun.glb)
-    ViewModel viewModel(assetDir, "gun.glb");
-
     Player player;
     Character character;
     player.position = glm::vec3(0.0f, 0.0f, 9.0f);
@@ -300,8 +287,6 @@ static int RunApp()
     window.SetCursorCaptured(false);
     glEnable(GL_DEPTH_TEST);
 
-    Gun gun;
-    std::vector<Impact> impacts;
     const char* configuredApiUrl = std::getenv("KLYRO_API_URL");
     const std::string apiUrl = configuredApiUrl
         ? configuredApiUrl
@@ -377,9 +362,6 @@ static int RunApp()
 #endif
         return false;
     };
-    bool key1WasDown = false;
-    bool fireWasDown = false;
-    bool keyRWasDown = false;
     bool keyEWasDown = false;
     bool keyQWasDown = false;
     bool homeScreen = true;
@@ -413,8 +395,6 @@ static int RunApp()
     bool marketplaceSelected = false;
     std::string pageStatus;
     bool pageStatusIsError = false;
-    float hitFlash = 0.0f;     // > 0 while the crosshair is red after a hit
-    float bobPhase = 0.0f;
 
     // --- In-game menu + chat (Roblox style) ---
     bool menuOpen = false;
@@ -426,7 +406,6 @@ static int RunApp()
     bool cursorCaptured = false;     // mirrors window.SetCursorCaptured so we only call it on changes
     bool slashWasDown = false;
     bool enterWasDown = false;
-    bool fireSuppress = false;       // true after a UI click, until the mouse button is released
     std::string chatInput;
     std::vector<std::string> chatLog;   // already wrapped, one entry per line
     float chatShowTimer = 0.0f;         // recent messages stay visible for a few seconds after chatting
@@ -573,12 +552,10 @@ static int RunApp()
         player.position = spawnPosition;
         player.velocity = glm::vec3(0.0f);
         player.camera.pitch = 0.0f;
-        impacts.clear();
         pageStatus.clear();
         homeScreen = false;
         menuOpen = false;
         chatOpen = false;
-        fireSuppress = true;
     };
 
     auto launchGame = [&](long long gameId, bool includeDeviceIdentifier)
@@ -993,11 +970,6 @@ static int RunApp()
         mouseWasDown = mouseDown;
         if (gameLaunchPending)
             mousePressed = false;
-        if (!mouseDown)
-        {
-            fireSuppress = false;
-        }
-
         // --- Full-screen Studio: replaces the old Studio page ---
         if (homeScreen && activePage == 10 && !gameLaunchPending)
         {
@@ -1299,7 +1271,6 @@ static int RunApp()
                         shiftMouseLocked = true;
                 }
                 mousePressed = false;
-                fireSuppress = true;
             }
             else if (inside(menuBtnX, btnY, btnSize, btnSize))
             {
@@ -1308,7 +1279,6 @@ static int RunApp()
                 menuPlayerScroll = 0;
                 chatOpen = false;
                 mousePressed = false;
-                fireSuppress = true;
             }
             else if (inside(chatBtnX, btnY, btnSize, btnSize))
             {
@@ -1319,7 +1289,6 @@ static int RunApp()
                     chatInput.clear();
                 }
                 mousePressed = false;
-                fireSuppress = true;
             }
         }
 
@@ -1443,8 +1412,6 @@ static int RunApp()
         }
 
         PlayerInput input;
-        bool fireHeld = false;
-        bool firePressed = false;
         if (!homeScreen && !menuOpen)    // the menu pauses the game
         {
             if (!chatOpen)               // typing in chat must not move the player
@@ -1467,21 +1434,6 @@ static int RunApp()
 
             player.Update(input, deltaTime, colliders);
             character.Update(player.velocity, deltaTime, player.onGround);
-            viewModel.Update(deltaTime, input.look);
-
-            bool keyR = window.IsKeyDown(GLFW_KEY_R);
-            if (keyR && !keyRWasDown && !chatOpen)
-            {
-                gun.StartReload();
-            }
-            keyRWasDown = keyR;
-
-            bool key1 = window.IsKeyDown(GLFW_KEY_1);
-            if (key1 && !key1WasDown && !chatOpen && !blockSandboxMode)
-            {
-                gun.ToggleEquip();
-            }
-            key1WasDown = key1;
 
             const bool keyE = window.IsKeyDown(GLFW_KEY_E);
             const bool keyQ = window.IsKeyDown(GLFW_KEY_Q);
@@ -1534,9 +1486,6 @@ static int RunApp()
             keyEWasDown = keyE;
             keyQWasDown = keyQ;
 
-            fireHeld = mouseDown && cursorCaptured && !fireSuppress;
-            firePressed = fireHeld && !fireWasDown;
-            fireWasDown = fireHeld;
         }
 
         if (!homeScreen && activeGameId > 0)
@@ -1635,46 +1584,7 @@ static int RunApp()
             }
         }
 
-        hitFlash = std::max(0.0f, hitFlash - deltaTime);
         chatShowTimer = std::max(0.0f, chatShowTimer - deltaTime);
-
-        if (!blockSandboxMode && gun.Update(deltaTime, fireHeld, firePressed))
-        {
-            // The shot: a ray from your eye, straight through the crosshair
-            RayHit hit = Raycast(player.camera.position, player.camera.Forward(), gun.range, colliders);
-            if (hit.hit)
-            {
-                impacts.push_back({ hit.point, hit.normal, 0.0f });
-                if (impacts.size() > 120)
-                {
-                    impacts.erase(impacts.begin());
-                }
-                if (hit.boxIndex >= 0)
-                {
-                    hitFlash = 0.15f;    // hit a solid object: flash the crosshair red
-                }
-            }
-
-            // A small kick of the view
-            player.camera.pitch = std::min(player.camera.pitch + 0.45f, 89.0f);
-        }
-
-        for (Impact& impact : impacts)
-        {
-            impact.age += deltaTime;
-        }
-        impacts.erase(std::remove_if(impacts.begin(), impacts.end(),
-                          [](const Impact& impact) { return impact.age > 12.0f; }),
-                      impacts.end());
-
-        // The gun and hands sway while you walk, and breathe gently when you stand still
-        glm::vec2 horizontalVelocity(player.velocity.x, player.velocity.z);
-        float walkSpeed = glm::length(horizontalVelocity);
-        bobPhase += deltaTime * walkSpeed * 1.4f;
-        float bobAmount = player.onGround ? std::min(walkSpeed / 6.0f, 1.0f) : 0.0f;
-        glm::vec3 bob(std::cos(bobPhase) * 0.006f * bobAmount,
-                      std::sin(bobPhase * 2.0f) * 0.006f * bobAmount + std::sin(static_cast<float>(now) * 1.6f) * 0.0025f,
-                      0.0f);
 
         if (authScreen && mousePressed)
         {
@@ -2834,36 +2744,7 @@ static int RunApp()
             character.Draw(shader, *cube, player.position, headAlpha);
         }
 
-        // Bullet marks: small flat squares on the surface that was hit.
-        // They glow orange for a moment, then fade to dark scorch marks.
-        for (const Impact& impact : impacts)
-        {
-            float fresh = glm::clamp(1.0f - impact.age / 0.25f, 0.0f, 1.0f);
-
-            Material material;
-            material.color = glm::mix(glm::vec3(0.05f, 0.05f, 0.06f), glm::vec3(1.0f, 0.55f, 0.15f), fresh);
-            material.specStrength = 0.0f;
-            material.Apply(shader);
-
-            // Thin along the surface's direction, wider across it
-            glm::vec3 markSize(std::abs(impact.normal.x) > 0.5f ? 0.02f : 0.14f,
-                               std::abs(impact.normal.y) > 0.5f ? 0.02f : 0.14f,
-                               std::abs(impact.normal.z) > 0.5f ? 0.02f : 0.14f);
-
-            glm::mat4 markMatrix = glm::translate(glm::mat4(1.0f), impact.position + impact.normal * 0.012f);
-            markMatrix = glm::scale(markMatrix, markSize);
-            shader.SetMat4("model", markMatrix);
-            cube->Draw();
-        }
-
-        // The gun and the hands holding it, drawn last and on top
-        if (!blockSandboxMode && gun.Raised() > 0.01f &&
-            player.camera.CurrentZoomDistance() <= 2.15f)
-        {
-            viewModel.Draw(shader, view, gun, bob, *cube);
-        }
-
-        // --- The crosshair, on top of everything ---
+        // --- The in-game overlay, on top of everything ---
         hud.Begin(screenWidth, screenHeight);
         if (!homeScreen)
         {
@@ -2871,51 +2752,6 @@ static int RunApp()
                 hud.DrawText("E: BREAK BLOCK   Q: PLACE BLOCK",
                              20.0f, screenHeight - 38.0f, 14.0f,
                              glm::vec3(0.90f));
-            if (cursorCaptured)
-            {
-                // Crosshair: a small dot in the middle of the screen (turns red on a hit)
-                const float dotScale = static_cast<float>(screenHeight) / 720.0f;
-                const float dotSize = std::max(3.0f, std::round(4.0f * dotScale));
-                const float dotOutline = std::max(1.0f, std::round(dotScale));
-                const float dotX = std::floor(static_cast<float>(screenWidth) * 0.5f - dotSize * 0.5f);
-                const float dotY = std::floor(static_cast<float>(screenHeight) * 0.5f - dotSize * 0.5f);
-                const glm::vec3 dotColor = hitFlash > 0.0f
-                    ? glm::vec3(1.0f, 0.25f, 0.25f)
-                    : glm::vec3(0.35f, 1.0f, 0.45f);
-                hud.Rect(dotX - dotOutline, dotY - dotOutline,
-                         dotSize + 2.0f * dotOutline, dotSize + 2.0f * dotOutline,
-                         glm::vec3(0.0f), 0.85f);
-                hud.Rect(dotX, dotY, dotSize, dotSize, dotColor);
-            }
-
-            // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
-            if (gun.Raised() > 0.5f)
-            {
-                const float uiScale = static_cast<float>(screenHeight) / 720.0f;
-                const float margin = 36.0f * uiScale;
-                const float bigH = 46.0f * uiScale;
-                const float smallH = 24.0f * uiScale;
-                const float top = screenHeight - margin - bigH;
-
-                float reserveLeft = hud.DrawNumber(gun.Reserve(), screenWidth - margin, top + bigH - smallH,
-                                                   smallH, glm::vec3(0.80f), 0.85f);
-                hud.Rect(reserveLeft - 16.0f * uiScale, top + 4.0f * uiScale, 3.0f * uiScale, bigH - 8.0f * uiScale,
-                         glm::vec3(1.0f), 0.55f);
-
-                glm::vec3 ammoColor = gun.Ammo() <= 3 ? glm::vec3(1.0f, 0.30f, 0.25f) : glm::vec3(1.0f, 0.90f, 0.50f);
-                hud.DrawNumber(gun.Ammo(), reserveLeft - 30.0f * uiScale, top, bigH, ammoColor,
-                               gun.IsReloading() ? 0.35f : 1.0f);
-
-                if (gun.IsReloading())
-                {
-                    const float barW = 150.0f * uiScale;
-                    const float barH = 5.0f * uiScale;
-                    const float barX = screenWidth - margin - barW;
-                    const float barY = top - 14.0f * uiScale;
-                    hud.Rect(barX, barY, barW, barH, glm::vec3(0.0f), 0.55f);
-                    hud.Rect(barX, barY, barW * gun.ReloadProgress(), barH, glm::vec3(1.0f, 0.90f, 0.50f));
-                }
-            }
 
             // ---- Full-screen pause menu ----
             if (menuOpen)
