@@ -28,10 +28,13 @@ constexpr int kStatusLabel = 1006;
 constexpr int kProgressBar = 1007;
 constexpr int kUpdateLaunchButton = 1008;
 constexpr UINT kInstallUpdateMessage = WM_APP + 1;
-constexpr COLORREF kPanelColor = RGB(17, 26, 44);
-constexpr COLORREF kWindowColor = RGB(244, 246, 250);
-constexpr COLORREF kTextColor = RGB(20, 33, 58);
-constexpr COLORREF kMutedColor = RGB(76, 88, 107);
+constexpr COLORREF kPanelColor = RGB(19, 24, 34);
+constexpr COLORREF kWindowColor = RGB(9, 12, 18);
+constexpr COLORREF kSidebarColor = RGB(11, 16, 23);
+constexpr COLORREF kFieldColor = RGB(12, 16, 23);
+constexpr COLORREF kTextColor = RGB(240, 245, 255);
+constexpr COLORREF kMutedColor = RGB(140, 159, 202);
+constexpr COLORREF kAccentColor = RGB(61, 107, 209);
 
 struct PayloadFile
 {
@@ -49,7 +52,12 @@ HFONT g_bodyFont = nullptr;
 HFONT g_smallFont = nullptr;
 HBRUSH g_windowBrush = nullptr;
 HBRUSH g_panelBrush = nullptr;
+HBRUSH g_sidebarBrush = nullptr;
+HBRUSH g_fieldBrush = nullptr;
+HBRUSH g_accentBrush = nullptr;
 bool g_updateMode = false;
+bool g_desktopShortcut = true;
+bool g_launchClient = true;
 fs::path g_updateInstallPath;
 
 int RunInstaller(HINSTANCE instance, int showCommand);
@@ -661,58 +669,61 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     {
         if (g_updateMode)
         {
-            CreateText(window, L"KLYRO", 35, 103, 205, 48, 0, g_titleFont);
-            CreateText(window, L"DESKTOP CLIENT", 38, 151, 200, 24, 0, g_bodyFont);
+            CreateText(window, L"KLYRO", 82, 93, 158, 48, 0, g_titleFont);
+            CreateText(window, L"DESKTOP CLIENT", 82, 141, 170, 24, 0, g_bodyFont);
             CreateText(window, L"Keeping your client current.", 38, 203, 205, 44,
                 0, g_smallFont);
-            CreateText(window, L"Installing Klyro update", 280, 48, 250, 38,
+            CreateText(window, L"Installing Klyro update", 278, 42, 250, 38,
                 0, g_titleFont);
-            CreateText(window, L"Updating the game files...", 280, 112, 250, 22,
+            CreateText(window, L"Updating the game files...", 280, 94, 250, 22,
                 0, g_bodyFont);
-            g_statusLabel = CreateText(window, L"Preparing the update...", 280, 145,
+            g_statusLabel = CreateText(window, L"Preparing the update...", 280, 134,
                 250, 22, kStatusLabel, g_smallFont);
             g_progressBar = CreateWindowExW(0, PROGRESS_CLASSW, nullptr,
-                WS_CHILD | WS_VISIBLE, 280, 177, 250, 14, window,
+                WS_CHILD | WS_VISIBLE, 280, 166, 250, 12, window,
                 reinterpret_cast<HMENU>(kProgressBar), GetModuleHandleW(nullptr), nullptr);
             SendMessageW(g_progressBar, PBM_SETRANGE32, 0, 100);
+            SendMessageW(g_progressBar, PBM_SETBKCOLOR, 0, kFieldColor);
+            SendMessageW(g_progressBar, PBM_SETBARCOLOR, 0, kAccentColor);
             HWND launch = CreateWindowW(L"BUTTON", L"Start Klyro",
-                WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP, 388, 214, 142, 34,
+                WS_CHILD | BS_OWNERDRAW | WS_TABSTOP, 388, 214, 142, 38,
                 window, reinterpret_cast<HMENU>(kUpdateLaunchButton),
                 GetModuleHandleW(nullptr), nullptr);
             SetControlFont(launch, g_bodyFont);
+            ShowWindow(launch, SW_HIDE);
             return 0;
         }
 
-        CreateText(window, L"KLYRO", 35, 115, 205, 48, 0, g_titleFont);
-        CreateText(window, L"DESKTOP CLIENT", 38, 164, 200, 24, 0, g_bodyFont);
+        CreateText(window, L"KLYRO", 82, 115, 158, 48, 0, g_titleFont);
+        CreateText(window, L"DESKTOP CLIENT", 82, 164, 170, 24, 0, g_bodyFont);
         CreateText(window, L"Your games, friends, and account.", 38, 247, 205, 44, 0, g_smallFont);
         CreateText(window, L"Welcome to Klyro", 278, 42, 300, 38, 0, g_titleFont);
         CreateText(window, L"Install the Klyro desktop client", 280, 91, 300, 24, 0, g_bodyFont);
         CreateText(window, L"Install location", 280, 143, 300, 20, 0, g_bodyFont);
-        g_pathInput = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 280, 169, 262, 30, window,
+        g_pathInput = CreateWindowExW(0, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 280, 169, 262, 32, window,
             reinterpret_cast<HMENU>(kInstallPath), GetModuleHandleW(nullptr), nullptr);
         SetControlFont(g_pathInput, g_bodyFont);
-        HWND browse = CreateWindowW(L"BUTTON", L"Browse", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            550, 169, 70, 30, window, reinterpret_cast<HMENU>(kBrowseButton),
+        HWND browse = CreateWindowW(L"BUTTON", L"Browse", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            550, 169, 70, 32, window, reinterpret_cast<HMENU>(kBrowseButton),
             GetModuleHandleW(nullptr), nullptr);
         SetControlFont(browse, g_bodyFont);
-        CreateWindowW(L"BUTTON", L"Create a desktop shortcut", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX
-                | WS_TABSTOP, 280, 217, 300, 24, window,
+        CreateWindowW(L"BUTTON", L"Create a desktop shortcut", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW
+                | BS_AUTOCHECKBOX | WS_TABSTOP, 280, 217, 300, 24, window,
             reinterpret_cast<HMENU>(kDesktopShortcut), GetModuleHandleW(nullptr), nullptr);
         CreateWindowW(L"BUTTON", L"Launch Klyro when setup finishes", WS_CHILD | WS_VISIBLE
-                | BS_AUTOCHECKBOX | WS_TABSTOP, 280, 248, 320, 24, window,
+                | BS_OWNERDRAW | BS_AUTOCHECKBOX | WS_TABSTOP, 280, 248, 320, 24, window,
             reinterpret_cast<HMENU>(kLaunchClient), GetModuleHandleW(nullptr), nullptr);
-        SendDlgItemMessageW(window, kDesktopShortcut, BM_SETCHECK, BST_CHECKED, 0);
-        SendDlgItemMessageW(window, kLaunchClient, BM_SETCHECK, BST_CHECKED, 0);
         g_statusLabel = CreateText(window, L"Ready to install.", 280, 291, 330, 22,
             kStatusLabel, g_smallFont);
         g_progressBar = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE,
             280, 318, 340, 12, window, reinterpret_cast<HMENU>(kProgressBar),
             GetModuleHandleW(nullptr), nullptr);
         SendMessageW(g_progressBar, PBM_SETRANGE32, 0, 100);
+        SendMessageW(g_progressBar, PBM_SETBKCOLOR, 0, kFieldColor);
+        SendMessageW(g_progressBar, PBM_SETBARCOLOR, 0, kAccentColor);
         HWND install = CreateWindowW(L"BUTTON", L"Install Klyro", WS_CHILD | WS_VISIBLE
-                | BS_DEFPUSHBUTTON | WS_TABSTOP, 478, 347, 142, 38, window,
+                | BS_OWNERDRAW | BS_DEFPUSHBUTTON | WS_TABSTOP, 478, 347, 142, 38, window,
             reinterpret_cast<HMENU>(kInstallButton), GetModuleHandleW(nullptr), nullptr);
         SetControlFont(install, g_bodyFont);
 
@@ -777,6 +788,14 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     }
 
     case WM_COMMAND:
+        if (LOWORD(wParam) == kDesktopShortcut || LOWORD(wParam) == kLaunchClient)
+        {
+            bool& checked = LOWORD(wParam) == kDesktopShortcut
+                ? g_desktopShortcut : g_launchClient;
+            checked = !checked;
+            InvalidateRect(reinterpret_cast<HWND>(lParam), nullptr, TRUE);
+            return 0;
+        }
         if (g_updateMode && LOWORD(wParam) == kUpdateLaunchButton)
         {
             const fs::path client = g_updateInstallPath / L"klyro-client.exe";
@@ -831,7 +850,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             std::wstring error;
             if (!LoadPayload(files, error)
                 || !InstallKlyro(fs::path(pathText),
-                    SendDlgItemMessageW(window, kDesktopShortcut, BM_GETCHECK, 0, 0) == BST_CHECKED,
+                    g_desktopShortcut,
                     files, error))
             {
                 SetStatus(L"Setup could not complete.", 0);
@@ -842,9 +861,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
                 EnableMenuItem(GetSystemMenu(window, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
                 return 0;
             }
-            const bool launchClient =
-                SendDlgItemMessageW(window, kLaunchClient, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            if (launchClient)
+            if (g_launchClient)
             {
                 const fs::path client = fs::path(pathText) / L"klyro-client.exe";
                 const HINSTANCE result = ShellExecuteW(window, L"open", client.c_str(),
@@ -859,6 +876,79 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         }
         return 0;
 
+    case WM_DRAWITEM:
+    {
+        LPDRAWITEMSTRUCT item = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
+        if (item == nullptr)
+        {
+            return TRUE;
+        }
+
+        wchar_t text[128]{};
+        GetWindowTextW(item->hwndItem, text, 128);
+        const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+        const bool checkbox = item->CtlID == kDesktopShortcut || item->CtlID == kLaunchClient;
+        const bool checked = item->CtlID == kDesktopShortcut
+            ? g_desktopShortcut : g_launchClient;
+
+        if (checkbox)
+        {
+            const RECT square{item->rcItem.left, item->rcItem.top + 4,
+                item->rcItem.left + 16, item->rcItem.top + 20};
+            FillRect(item->hDC, &square, g_fieldBrush);
+            FrameRect(item->hDC, &square, disabled ? g_panelBrush : g_accentBrush);
+            if (checked)
+            {
+                RECT check = square;
+                InflateRect(&check, -4, -4);
+                FillRect(item->hDC, &check, disabled ? g_panelBrush : g_accentBrush);
+            }
+            SetBkMode(item->hDC, TRANSPARENT);
+            SetTextColor(item->hDC, disabled ? kMutedColor : kTextColor);
+            SelectObject(item->hDC, g_bodyFont);
+            RECT label = item->rcItem;
+            label.left += 24;
+            DrawTextW(item->hDC, text, -1, &label,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            return TRUE;
+        }
+
+        HBRUSH fill = g_panelBrush;
+        if (item->CtlID == kInstallButton || item->CtlID == kUpdateLaunchButton)
+        {
+            fill = disabled ? g_panelBrush : g_accentBrush;
+        }
+        else if (disabled)
+        {
+            fill = g_fieldBrush;
+        }
+        FillRect(item->hDC, &item->rcItem, fill);
+        FrameRect(item->hDC, &item->rcItem,
+            disabled ? g_panelBrush : g_accentBrush);
+        SetBkMode(item->hDC, TRANSPARENT);
+        SetTextColor(item->hDC, disabled ? kMutedColor : kTextColor);
+        SelectObject(item->hDC, g_bodyFont);
+        DrawTextW(item->hDC, text, -1, &item->rcItem,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return TRUE;
+    }
+
+    case WM_CTLCOLOREDIT:
+    {
+        HDC deviceContext = reinterpret_cast<HDC>(wParam);
+        SetTextColor(deviceContext, kTextColor);
+        SetBkColor(deviceContext, kFieldColor);
+        return reinterpret_cast<LRESULT>(g_fieldBrush);
+    }
+
+    case WM_CTLCOLORBTN:
+    {
+        HDC deviceContext = reinterpret_cast<HDC>(wParam);
+        SetTextColor(deviceContext, kTextColor);
+        SetBkColor(deviceContext, kWindowColor);
+        return reinterpret_cast<LRESULT>(g_windowBrush);
+    }
+
     case WM_CTLCOLORSTATIC:
     {
         HDC deviceContext = reinterpret_cast<HDC>(wParam);
@@ -868,9 +958,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&rectangle), 2);
         if (rectangle.left < 255)
         {
-            SetTextColor(deviceContext, RGB(255, 255, 255));
-            SetBkColor(deviceContext, kPanelColor);
-            return reinterpret_cast<LRESULT>(g_panelBrush);
+            SetTextColor(deviceContext, rectangle.top > 130 ? kMutedColor : kTextColor);
+            SetBkColor(deviceContext, kSidebarColor);
+            return reinterpret_cast<LRESULT>(g_sidebarBrush);
         }
         SetTextColor(deviceContext, control == g_statusLabel ? kMutedColor : kTextColor);
         SetBkColor(deviceContext, kWindowColor);
@@ -884,8 +974,27 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         RECT panel = client;
         panel.right = 255;
         FillRect(reinterpret_cast<HDC>(wParam), &client, g_windowBrush);
-        FillRect(reinterpret_cast<HDC>(wParam), &panel, g_panelBrush);
+        FillRect(reinterpret_cast<HDC>(wParam), &panel, g_sidebarBrush);
         return 1;
+    }
+
+    case WM_PAINT:
+    {
+        PAINTSTRUCT paint{};
+        HDC deviceContext = BeginPaint(window, &paint);
+        RECT logo{35, 115, 77, 157};
+        if (g_updateMode)
+        {
+            logo = {35, 93, 77, 135};
+        }
+        FillRect(deviceContext, &logo, g_accentBrush);
+        SetBkMode(deviceContext, TRANSPARENT);
+        SetTextColor(deviceContext, kTextColor);
+        SelectObject(deviceContext, g_titleFont);
+        DrawTextW(deviceContext, L"K", -1, &logo,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        EndPaint(window, &paint);
+        return 0;
     }
 
     case WM_DESTROY:
@@ -910,6 +1019,9 @@ int RunInstaller(HINSTANCE instance, int showCommand)
         DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     g_windowBrush = CreateSolidBrush(kWindowColor);
     g_panelBrush = CreateSolidBrush(kPanelColor);
+    g_sidebarBrush = CreateSolidBrush(kSidebarColor);
+    g_fieldBrush = CreateSolidBrush(kFieldColor);
+    g_accentBrush = CreateSolidBrush(kAccentColor);
 
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
@@ -955,6 +1067,9 @@ int RunInstaller(HINSTANCE instance, int showCommand)
     DeleteObject(g_smallFont);
     DeleteObject(g_windowBrush);
     DeleteObject(g_panelBrush);
+    DeleteObject(g_sidebarBrush);
+    DeleteObject(g_fieldBrush);
+    DeleteObject(g_accentBrush);
     return static_cast<int>(message.wParam);
 }
 }
