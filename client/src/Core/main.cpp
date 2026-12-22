@@ -42,6 +42,7 @@
 #include "Scene/ViewModel.h"
 #include "Net/ApiClient.h"
 #include "Core/AuthSessionStore.h"
+#include "Core/UpdateChecker.h"
 #include "Core/UltimateAntiCheatRuntime.h"
 #include "Studio/StudioProject.h"
 #include "Studio/KlyroScript.h"
@@ -4789,6 +4790,8 @@ static int RunApp()
 #ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 {
+    if (CheckForUpdatesAndLaunch())
+        return 0;
     return RunApp();
 }
 #else

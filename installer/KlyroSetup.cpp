@@ -7,6 +7,7 @@
 #include <climits>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -601,6 +602,57 @@ bool UninstallKlyro(std::vector<PayloadFile>& files, std::wstring& error)
     return true;
 }
 
+int RunUpdate(DWORD gameProcessId, const fs::path& installPath)
+{
+    if (gameProcessId == 0)
+    {
+        ShowError(nullptr, L"The update command did not include a valid game process.");
+        return 1;
+    }
+
+    HANDLE gameProcess = OpenProcess(SYNCHRONIZE, FALSE, gameProcessId);
+    if (gameProcess == nullptr && GetLastError() != ERROR_INVALID_PARAMETER)
+    {
+        ShowError(nullptr, ErrorMessage(L"Could not wait for Klyro to close"));
+        return 1;
+    }
+    if (gameProcess != nullptr)
+    {
+        const DWORD waitResult = WaitForSingleObject(gameProcess, INFINITE);
+        CloseHandle(gameProcess);
+        if (waitResult != WAIT_OBJECT_0)
+        {
+            ShowError(nullptr, ErrorMessage(L"Could not wait for Klyro to close"));
+            return 1;
+        }
+    }
+
+    std::vector<PayloadFile> files;
+    std::wstring error;
+    if (!LoadPayload(files, error) || !InstallKlyro(installPath, false, files, error))
+    {
+        ShowError(nullptr, error);
+        return 1;
+    }
+
+    const fs::path client = installPath / L"klyro-client.exe";
+    const HINSTANCE launchResult = ShellExecuteW(nullptr, L"open", client.c_str(),
+        nullptr, installPath.c_str(), SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(launchResult) <= 32)
+    {
+        ShowError(nullptr, L"Klyro was updated, but Windows could not restart the game.");
+        return 1;
+    }
+
+    wchar_t executablePath[MAX_PATH];
+    const DWORD executableLength = GetModuleFileNameW(nullptr, executablePath, MAX_PATH);
+    if (executableLength > 0 && executableLength < MAX_PATH)
+    {
+        MoveFileExW(executablePath, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+    return 0;
+}
+
 void SetControlFont(HWND control, HFONT font)
 {
     SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -858,13 +910,39 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
     const bool uninstall = arguments != nullptr && argumentCount > 1
         && _wcsicmp(arguments[1], L"/uninstall") == 0;
+    const bool update = arguments != nullptr && argumentCount > 1
+        && _wcsicmp(arguments[1], L"/update") == 0;
+    DWORD gameProcessId = 0;
+    fs::path updatePath;
+    if (update && argumentCount == 4)
+    {
+        wchar_t* end = nullptr;
+        const unsigned long parsedProcessId = std::wcstoul(arguments[2], &end, 10);
+        if (end != arguments[2] && *end == L'\0' && parsedProcessId <= MAXDWORD)
+        {
+            gameProcessId = static_cast<DWORD>(parsedProcessId);
+            updatePath = arguments[3];
+        }
+    }
     if (arguments != nullptr)
     {
         LocalFree(arguments);
     }
 
     int result = 0;
-    if (uninstall)
+    if (update)
+    {
+        if (argumentCount != 4 || gameProcessId == 0 || updatePath.empty())
+        {
+            ShowError(nullptr, L"The Klyro update command is invalid.");
+            result = 1;
+        }
+        else
+        {
+            result = RunUpdate(gameProcessId, updatePath);
+        }
+    }
+    else if (uninstall)
     {
         std::vector<PayloadFile> files;
         std::wstring error;

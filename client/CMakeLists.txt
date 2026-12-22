@@ -110,6 +110,9 @@ set_target_properties(klyro-client PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}"
 )
 target_compile_features(klyro-client PRIVATE cxx_std_20)
+target_compile_definitions(klyro-client PRIVATE
+    KLYRO_CLIENT_VERSION="${PROJECT_VERSION}"
+)
 target_include_directories(klyro-client PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ThirdParty/glad/include"
@@ -130,7 +133,7 @@ if(KLYRO_ULTIMATE_ANTICHEAT_ENABLED)
     target_link_libraries(klyro-client PRIVATE klyro-ultimate-anticheat)
 endif()
 if(WIN32)
-    target_link_libraries(klyro-client PRIVATE Crypt32)
+    target_link_libraries(klyro-client PRIVATE Crypt32 Urlmon)
 endif()
 
 add_custom_command(TARGET klyro-client POST_BUILD
