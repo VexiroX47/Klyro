@@ -34,7 +34,7 @@ A C++26 Roblox-style platform with a REST backend and an OpenGL desktop client.
 
 ### Backend
 
-Requires CMake 3.30 or newer, a C++26-compatible compiler, SQLite3, OpenSSL, cpp-httplib, and nlohmann-json.
+Requires CMake 3.30 or newer, a C++26-compatible compiler, SQLite3, OpenSSL, cpp-httplib, and nlohmann-json. With MSVC, CMake selects `/std:c++latest` because MSVC exposes C++26 support through its latest-standard mode.
 
 ```bash
 cmake -S server -B build/server -DCMAKE_BUILD_TYPE=Release

@@ -3,7 +3,6 @@ if(NOT WIN32)
 endif()
 
 add_executable(klyro-payload-pack PayloadPacker.cpp)
-target_compile_features(klyro-payload-pack PRIVATE cxx_std_26)
 
 set(KLYRO_PAYLOAD_FILE "${CMAKE_CURRENT_BINARY_DIR}/klyro-payload.bin")
 set(KLYRO_SETUP_RESOURCE "${CMAKE_CURRENT_BINARY_DIR}/KlyroSetup.rc")
@@ -38,7 +37,6 @@ add_custom_target(klyro-setup-payload DEPENDS "${KLYRO_PAYLOAD_FILE}")
 
 add_executable(klyro-setup WIN32 KlyroSetup.cpp "${KLYRO_SETUP_RESOURCE}")
 add_dependencies(klyro-setup klyro-setup-payload)
-target_compile_features(klyro-setup PRIVATE cxx_std_26)
 target_compile_definitions(klyro-setup PRIVATE
     UNICODE
     _UNICODE
