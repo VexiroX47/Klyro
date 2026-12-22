@@ -177,7 +177,6 @@ enable_testing()
 add_executable(klyro-combat-state-test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/combat_state_test.cpp"
 )
-target_compile_features(klyro-combat-state-test PRIVATE cxx_std_26)
 target_include_directories(klyro-combat-state-test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
@@ -188,7 +187,6 @@ add_executable(klyro-script-test
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Studio/KlyroScript.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Studio/StudioProject.cpp"
 )
-target_compile_features(klyro-script-test PRIVATE cxx_std_26)
 target_include_directories(klyro-script-test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
