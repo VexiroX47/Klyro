@@ -10,6 +10,7 @@ const {
   incrementVersion,
   parseConventionalCommit,
   parseGitLog,
+  parseReleaseCommits,
   readActionInput,
 } = require("./lib");
 
@@ -62,6 +63,25 @@ test("validates pull request commits and ignores merge commits", () => {
   ]);
   assert.equal(invalid.length, 1);
   assert.equal(invalid[0].header, "Update client");
+});
+
+test("ignores legacy commit headers in release calculation", () => {
+  const result = parseReleaseCommits([
+    {
+      sha: "legacy01",
+      subject: "Add old feature",
+      message: "Add old feature",
+    },
+    {
+      sha: "fix00001",
+      subject: "fix: resolve launch timeout",
+      message: "fix: resolve launch timeout",
+    },
+  ]);
+  assert.equal(result.invalidCommits.length, 1);
+  assert.equal(result.invalidCommits[0].subject, "Add old feature");
+  assert.equal(result.parsedCommits.length, 1);
+  assert.equal(calculateBump(result.parsedCommits), "patch");
 });
 
 test("reads action inputs with either hyphenated or normalized environment names", () => {

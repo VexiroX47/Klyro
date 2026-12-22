@@ -13,6 +13,7 @@ const {
   incrementVersion,
   parseConventionalCommit,
   parseGitLog,
+  parseReleaseCommits,
   parseVersion,
   readActionInput,
 } = require("./lib");
@@ -208,19 +209,15 @@ function getParsedReleaseCommits(targetSha, latestTag) {
     scopesRequired: booleanInput("scopes-required", false),
     breakingChanges: booleanInput("breaking-changes", true),
   };
-  const parsedCommits = [];
-  const invalidCommits = [];
-
-  for (const commit of commits) {
-    const parsed = parseConventionalCommit(commit.message, options);
-    if (!parsed.valid) {
-      invalidCommits.push(`${commit.sha.slice(0, 7)} ${JSON.stringify(commit.subject)}: ${parsed.error}`);
-    } else {
-      parsedCommits.push({ ...commit, parsed });
-    }
-  }
+  const { parsedCommits, invalidCommits } = parseReleaseCommits(commits, options);
   if (invalidCommits.length) {
-    throw new Error(`Invalid commit(s) since the previous release tag:\n- ${invalidCommits.join("\n- ")}`);
+    const details = invalidCommits
+      .map(({ sha, subject, error }) => `${sha.slice(0, 7)} ${JSON.stringify(subject)}: ${error}`)
+      .join("\n- ");
+    console.warn(
+      `Ignoring non-Conventional commit(s) for release calculation; pull request commits ` +
+        `are still validated separately:\n- ${details}`,
+    );
   }
   return parsedCommits;
 }
