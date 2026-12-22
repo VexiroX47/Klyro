@@ -77,16 +77,18 @@ function allowedTypes() {
 function resolveAndValidateOutputFile(outputFile) {
   const resolvedOutput = path.resolve(outputFile);
   const runnerTemp = path.resolve(process.env.RUNNER_TEMP || os.tmpdir());
-  const relative = path.relative(runnerTemp, resolvedOutput);
-  const isWithinRunnerTemp = relative && !relative.startsWith("..") && !path.isAbsolute(relative);
-  const baseName = path.basename(resolvedOutput);
+  const canonicalRunnerTemp = fs.realpathSync.native ? fs.realpathSync.native(runnerTemp) : fs.realpathSync(runnerTemp);
+  const canonicalOutput = fs.realpathSync.native ? fs.realpathSync.native(resolvedOutput) : fs.realpathSync(resolvedOutput);
+  const rootWithSep = canonicalRunnerTemp.endsWith(path.sep) ? canonicalRunnerTemp : `${canonicalRunnerTemp}${path.sep}`;
+  const isWithinRunnerTemp = canonicalOutput.startsWith(rootWithSep);
+  const baseName = path.basename(canonicalOutput);
   const looksLikeGitHubOutputFile = /^set_output_[a-f0-9-]+$/i.test(baseName);
 
   if (!isWithinRunnerTemp || !looksLikeGitHubOutputFile) {
     throw new Error("Invalid GITHUB_OUTPUT path.");
   }
 
-  return resolvedOutput;
+  return canonicalOutput;
 }
 
 function writeOutput(name, value) {
