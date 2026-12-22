@@ -123,8 +123,13 @@ struct StudioEditor
                 }
             }
             if (drag >= 0 && mode == 1 && glm::dot(screenAxis, screenAxis) > 1)
-                p.position[drag] = std::clamp(startValue + glm::dot(mouse - startMouse, screenAxis) /
-                    glm::dot(screenAxis, screenAxis), -10000.0f, 10000.0f);
+            {
+                float value = startValue + glm::dot(mouse - startMouse, screenAxis) /
+                    glm::dot(screenAxis, screenAxis);
+                if (snapEnabled)
+                    value = std::round(value / snapSize) * snapSize;
+                p.position[drag] = std::clamp(value, -10000.0f, 10000.0f);
+            }
             if (drag >= 0 && mode == 2)
                 p.rotation[drag] = std::fmod(startValue + turnSign * glm::degrees(
                     std::atan2(mouse.y - centre.y, mouse.x - centre.x) - startAngle), 360.0f);
@@ -181,6 +186,21 @@ struct StudioEditor
         if (bar(3, "Load local")) action = Action::Load;
         if (bar(4, "Publish")) popup = 1;
         if (bar(5, "Play test")) action = Action::PlayTest;
+        if (bar(6, "Duplicate") && selected >= 0 && count() < 256)
+        {
+            StudioPart copy = project.parts[selected];
+            int suffix = 2;
+            std::string base = copy.name + "_copy";
+            copy.name = base;
+            while (std::any_of(project.parts.begin(), project.parts.end(),
+                               [&](const StudioPart& p) { return p.name == copy.name; }))
+                copy.name = base + "_" + std::to_string(suffix++);
+            copy.position.x += snapSize;
+            project.parts.push_back(std::move(copy));
+            selected = count() - 1;
+        }
+        if (bar(7, snapEnabled ? "Snap: 0.5" : "Snap: Off"))
+            snapEnabled = !snapEnabled;
         if (!popup && Button(hud, w - 90 * ui, 9 * ui, 82 * ui, 32 * ui, "Exit")) popup = 2;
 
         hud.DrawText("Toolbox", 12 * ui, top + 12 * ui, 18 * ui, glm::vec3(1));
@@ -271,6 +291,8 @@ struct StudioEditor
 private:
     int mode = 1, popup = 0, drag = -1, first = 0;
     bool click = false, popupShown = false, delWasDown = false, wasLooking = false;
+    bool snapEnabled = false;
+    const float snapSize = 0.5f;
     float loading = 0;
     float ui = 1, startValue = 0, startAngle = 0, turnSign = 1;
     glm::vec2 mouse{0}, startMouse{0}, screenAxis{0}, screen{1};

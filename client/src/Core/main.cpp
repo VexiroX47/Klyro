@@ -37,9 +37,8 @@
 #include "Rendering/Hud.h"
 #include "Scene/Player.h"
 #include "Scene/Character.h"
-#include "Scene/Gun.h"
 #include "Scene/Raycast.h"
-#include "Scene/ViewModel.h"
+#include "Scene/CombatState.h"
 #include "Net/ApiClient.h"
 #include "Core/AuthSessionStore.h"
 #include "Core/UpdateChecker.h"
@@ -47,14 +46,6 @@
 #include "Studio/StudioProject.h"
 #include "Studio/KlyroScript.h"
 #include "Studio/StudioEditor.h"
-
-// A mark left on a surface where a bullet hit
-struct Impact
-{
-    glm::vec3 position;
-    glm::vec3 normal;
-    float age = 0.0f;
-};
 
 struct WorldBlock
 {
@@ -291,9 +282,6 @@ static int RunApp()
         return spawn;
     };
 
-    // The gun and the hands holding it (Assets\Models\gun.glb)
-    ViewModel viewModel(assetDir, "gun.glb");
-
     Player player;
     Character character;
     player.position = glm::vec3(0.0f, 0.0f, 9.0f);
@@ -301,8 +289,8 @@ static int RunApp()
     window.SetCursorCaptured(false);
     glEnable(GL_DEPTH_TEST);
 
-    Gun gun;
-    std::vector<Impact> impacts;
+    CombatState combatState;
+    glm::vec3 combatSpawnPosition{0.0f, 0.0f, 9.0f};
     const char* configuredApiUrl = std::getenv("KLYRO_API_URL");
     const std::string apiUrl = configuredApiUrl
         ? configuredApiUrl
@@ -378,9 +366,6 @@ static int RunApp()
 #endif
         return false;
     };
-    bool key1WasDown = false;
-    bool fireWasDown = false;
-    bool keyRWasDown = false;
     bool keyEWasDown = false;
     bool keyQWasDown = false;
     bool homeScreen = true;
@@ -414,8 +399,6 @@ static int RunApp()
     bool marketplaceSelected = false;
     std::string pageStatus;
     bool pageStatusIsError = false;
-    float hitFlash = 0.0f;     // > 0 while the crosshair is red after a hit
-    float bobPhase = 0.0f;
 
     // --- In-game menu + chat (Roblox style) ---
     bool menuOpen = false;
@@ -423,11 +406,12 @@ static int RunApp()
     int menuPlayerScroll = 0;
     bool shiftLockEnabled = false;
     bool shiftMouseLocked = true;
+    float cameraSensitivity = 0.10f;
+    float cameraFov = 70.0f;
     bool chatOpen = false;           // chat box open and taking keyboard input
     bool cursorCaptured = false;     // mirrors window.SetCursorCaptured so we only call it on changes
     bool slashWasDown = false;
     bool enterWasDown = false;
-    bool fireSuppress = false;       // true after a UI click, until the mouse button is released
     std::string chatInput;
     std::vector<std::string> chatLog;   // already wrapped, one entry per line
     float chatShowTimer = 0.0f;         // recent messages stay visible for a few seconds after chatting
@@ -574,12 +558,12 @@ static int RunApp()
         player.position = spawnPosition;
         player.velocity = glm::vec3(0.0f);
         player.camera.pitch = 0.0f;
-        impacts.clear();
+        combatSpawnPosition = spawnPosition;
+        combatState.Reset();
         pageStatus.clear();
         homeScreen = false;
         menuOpen = false;
         chatOpen = false;
-        fireSuppress = true;
     };
 
     auto launchGame = [&](long long gameId, bool includeDeviceIdentifier)
@@ -1189,11 +1173,6 @@ static int RunApp()
         mouseWasDown = mouseDown;
         if (gameLaunchPending)
             mousePressed = false;
-        if (!mouseDown)
-        {
-            fireSuppress = false;
-        }
-
         // --- Full-screen Studio: replaces the old Studio page ---
         if (homeScreen && activePage == 10 && !gameLaunchPending)
         {
@@ -1494,8 +1473,24 @@ static int RunApp()
                     if (shiftLockEnabled)
                         shiftMouseLocked = true;
                 }
+                else if (menuTab == 2)
+                {
+                    const float sensitivityRowY = menuSettingsRowY + 92.0f * ui;
+                    const float fovRowY = menuSettingsRowY + 132.0f * ui;
+                    const float controlW = 42.0f * ui;
+                    const float controlH = 28.0f * ui;
+                    const float minusX = screenWidth - menuMargin - 92.0f * ui;
+                    const float plusX = screenWidth - menuMargin - 44.0f * ui;
+                    if (inside(minusX, sensitivityRowY, controlW, controlH))
+                        cameraSensitivity = std::clamp(cameraSensitivity - 0.01f, 0.02f, 0.30f);
+                    else if (inside(plusX, sensitivityRowY, controlW, controlH))
+                        cameraSensitivity = std::clamp(cameraSensitivity + 0.01f, 0.02f, 0.30f);
+                    else if (inside(minusX, fovRowY, controlW, controlH))
+                        cameraFov = std::clamp(cameraFov - 5.0f, 50.0f, 100.0f);
+                    else if (inside(plusX, fovRowY, controlW, controlH))
+                        cameraFov = std::clamp(cameraFov + 5.0f, 50.0f, 100.0f);
+                }
                 mousePressed = false;
-                fireSuppress = true;
             }
             else if (inside(menuBtnX, btnY, btnSize, btnSize))
             {
@@ -1504,7 +1499,6 @@ static int RunApp()
                 menuPlayerScroll = 0;
                 chatOpen = false;
                 mousePressed = false;
-                fireSuppress = true;
             }
             else if (inside(chatBtnX, btnY, btnSize, btnSize))
             {
@@ -1515,7 +1509,6 @@ static int RunApp()
                     chatInput.clear();
                 }
                 mousePressed = false;
-                fireSuppress = true;
             }
         }
 
@@ -1637,10 +1630,10 @@ static int RunApp()
             window.SetCursorCaptured(wantCaptured);
             cursorCaptured = wantCaptured;
         }
+        player.camera.mouseSensitivity = cameraSensitivity;
+        player.camera.fov = cameraFov;
 
         PlayerInput input;
-        bool fireHeld = false;
-        bool firePressed = false;
         if (!homeScreen && !menuOpen)    // the menu pauses the game
         {
             if (!chatOpen)               // typing in chat must not move the player
@@ -1661,23 +1654,15 @@ static int RunApp()
                 player.camera.AddZoom(scrollDelta);
             }
 
+            if (combatState.IsDead())
+            {
+                input.move = glm::vec2(0.0f);
+                input.look = glm::vec2(0.0f);
+                input.jump = false;
+                input.sprint = false;
+            }
             player.Update(input, deltaTime, colliders);
             character.Update(player.velocity, deltaTime, player.onGround);
-            viewModel.Update(deltaTime, input.look);
-
-            bool keyR = window.IsKeyDown(GLFW_KEY_R);
-            if (keyR && !keyRWasDown && !chatOpen)
-            {
-                gun.StartReload();
-            }
-            keyRWasDown = keyR;
-
-            bool key1 = window.IsKeyDown(GLFW_KEY_1);
-            if (key1 && !key1WasDown && !chatOpen && !blockSandboxMode)
-            {
-                gun.ToggleEquip();
-            }
-            key1WasDown = key1;
 
             const bool keyE = window.IsKeyDown(GLFW_KEY_E);
             const bool keyQ = window.IsKeyDown(GLFW_KEY_Q);
@@ -1730,9 +1715,6 @@ static int RunApp()
             keyEWasDown = keyE;
             keyQWasDown = keyQ;
 
-            fireHeld = mouseDown && cursorCaptured && !fireSuppress;
-            firePressed = fireHeld && !fireWasDown;
-            fireWasDown = fireHeld;
         }
 
         if (!homeScreen && activeGameId > 0)
@@ -1831,46 +1813,23 @@ static int RunApp()
             }
         }
 
-        hitFlash = std::max(0.0f, hitFlash - deltaTime);
         chatShowTimer = std::max(0.0f, chatShowTimer - deltaTime);
 
-        if (!blockSandboxMode && gun.Update(deltaTime, fireHeld, firePressed))
+        combatState.Update(deltaTime);
+        if (!combatState.IsDead() && player.position.y < -20.0f)
         {
-            // The shot: a ray from your eye, straight through the crosshair
-            RayHit hit = Raycast(player.camera.position, player.camera.Forward(), gun.range, colliders);
-            if (hit.hit)
-            {
-                impacts.push_back({ hit.point, hit.normal, 0.0f });
-                if (impacts.size() > 120)
-                {
-                    impacts.erase(impacts.begin());
-                }
-                if (hit.boxIndex >= 0)
-                {
-                    hitFlash = 0.15f;    // hit a solid object: flash the crosshair red
-                }
-            }
-
-            // A small kick of the view
-            player.camera.pitch = std::min(player.camera.pitch + 0.45f, 89.0f);
+            combatState.TakeDamage(CombatState::MaxHealth);
+            chatLog.push_back("You fell and were eliminated.");
+            if (chatLog.size() > 100)
+                chatLog.erase(chatLog.begin());
+            chatShowTimer = 8.0f;
         }
-
-        for (Impact& impact : impacts)
+        if (combatState.IsRespawnReady())
         {
-            impact.age += deltaTime;
+            player.position = combatSpawnPosition;
+            player.velocity = glm::vec3(0.0f);
+            combatState.Reset();
         }
-        impacts.erase(std::remove_if(impacts.begin(), impacts.end(),
-                          [](const Impact& impact) { return impact.age > 12.0f; }),
-                      impacts.end());
-
-        // The gun and hands sway while you walk, and breathe gently when you stand still
-        glm::vec2 horizontalVelocity(player.velocity.x, player.velocity.z);
-        float walkSpeed = glm::length(horizontalVelocity);
-        bobPhase += deltaTime * walkSpeed * 1.4f;
-        float bobAmount = player.onGround ? std::min(walkSpeed / 6.0f, 1.0f) : 0.0f;
-        glm::vec3 bob(std::cos(bobPhase) * 0.006f * bobAmount,
-                      std::sin(bobPhase * 2.0f) * 0.006f * bobAmount + std::sin(static_cast<float>(now) * 1.6f) * 0.0025f,
-                      0.0f);
 
         if (authScreen && mousePressed)
         {
@@ -3119,36 +3078,7 @@ static int RunApp()
             character.Draw(shader, *cube, player.position, headAlpha);
         }
 
-        // Bullet marks: small flat squares on the surface that was hit.
-        // They glow orange for a moment, then fade to dark scorch marks.
-        for (const Impact& impact : impacts)
-        {
-            float fresh = glm::clamp(1.0f - impact.age / 0.25f, 0.0f, 1.0f);
-
-            Material material;
-            material.color = glm::mix(glm::vec3(0.05f, 0.05f, 0.06f), glm::vec3(1.0f, 0.55f, 0.15f), fresh);
-            material.specStrength = 0.0f;
-            material.Apply(shader);
-
-            // Thin along the surface's direction, wider across it
-            glm::vec3 markSize(std::abs(impact.normal.x) > 0.5f ? 0.02f : 0.14f,
-                               std::abs(impact.normal.y) > 0.5f ? 0.02f : 0.14f,
-                               std::abs(impact.normal.z) > 0.5f ? 0.02f : 0.14f);
-
-            glm::mat4 markMatrix = glm::translate(glm::mat4(1.0f), impact.position + impact.normal * 0.012f);
-            markMatrix = glm::scale(markMatrix, markSize);
-            shader.SetMat4("model", markMatrix);
-            cube->Draw();
-        }
-
-        // The gun and the hands holding it, drawn last and on top
-        if (!blockSandboxMode && gun.Raised() > 0.01f &&
-            player.camera.CurrentZoomDistance() <= 2.15f)
-        {
-            viewModel.Draw(shader, view, gun, bob, *cube);
-        }
-
-        // --- The crosshair, on top of everything ---
+        // --- The in-game overlay, on top of everything ---
         hud.Begin(screenWidth, screenHeight);
         if (!homeScreen)
         {
@@ -3156,50 +3086,40 @@ static int RunApp()
                 hud.DrawText("E: BREAK BLOCK   Q: PLACE BLOCK",
                              20.0f, screenHeight - 38.0f, 14.0f,
                              glm::vec3(0.90f));
-            if (cursorCaptured)
+
+            const float uiScale = static_cast<float>(screenHeight) / 720.0f;
+            const float healthX = 36.0f * uiScale;
+            const float healthY = screenHeight - 46.0f * uiScale;
+            const float healthW = 220.0f * uiScale;
+            const float healthH = 14.0f * uiScale;
+            hud.Rect(healthX, healthY, healthW, healthH, glm::vec3(0.05f), 0.90f);
+            const float healthRatio =
+                static_cast<float>(combatState.Health()) / CombatState::MaxHealth;
+            const glm::vec3 healthColor = healthRatio <= 0.25f
+                ? glm::vec3(1.0f, 0.20f, 0.18f)
+                : glm::vec3(0.30f, 0.82f, 0.42f);
+            hud.Rect(healthX + 2.0f * uiScale, healthY + 2.0f * uiScale,
+                     (healthW - 4.0f * uiScale) * healthRatio,
+                     healthH - 4.0f * uiScale, healthColor);
+            hud.DrawText("HEALTH " + std::to_string(combatState.Health()),
+                         healthX, healthY - 24.0f * uiScale, 16.0f * uiScale,
+                         glm::vec3(1.0f), 0.95f);
+
+            if (combatState.IsDead())
             {
-                // Crosshair: a small dot in the middle of the screen (turns red on a hit)
-                const float dotScale = static_cast<float>(screenHeight) / 720.0f;
-                const float dotSize = std::max(3.0f, std::round(4.0f * dotScale));
-                const float dotOutline = std::max(1.0f, std::round(dotScale));
-                const float dotX = std::floor(static_cast<float>(screenWidth) * 0.5f - dotSize * 0.5f);
-                const float dotY = std::floor(static_cast<float>(screenHeight) * 0.5f - dotSize * 0.5f);
-                const glm::vec3 dotColor = hitFlash > 0.0f
-                    ? glm::vec3(1.0f, 0.25f, 0.25f)
-                    : glm::vec3(0.35f, 1.0f, 0.45f);
-                hud.Rect(dotX - dotOutline, dotY - dotOutline,
-                         dotSize + 2.0f * dotOutline, dotSize + 2.0f * dotOutline,
-                         glm::vec3(0.0f), 0.85f);
-                hud.Rect(dotX, dotY, dotSize, dotSize, dotColor);
-            }
-
-            // Ammo counter, bottom right: rounds in the gun (big) and spare rounds (small)
-            if (gun.Raised() > 0.5f)
-            {
-                const float uiScale = static_cast<float>(screenHeight) / 720.0f;
-                const float margin = 36.0f * uiScale;
-                const float bigH = 46.0f * uiScale;
-                const float smallH = 24.0f * uiScale;
-                const float top = screenHeight - margin - bigH;
-
-                float reserveLeft = hud.DrawNumber(gun.Reserve(), screenWidth - margin, top + bigH - smallH,
-                                                   smallH, glm::vec3(0.80f), 0.85f);
-                hud.Rect(reserveLeft - 16.0f * uiScale, top + 4.0f * uiScale, 3.0f * uiScale, bigH - 8.0f * uiScale,
-                         glm::vec3(1.0f), 0.55f);
-
-                glm::vec3 ammoColor = gun.Ammo() <= 3 ? glm::vec3(1.0f, 0.30f, 0.25f) : glm::vec3(1.0f, 0.90f, 0.50f);
-                hud.DrawNumber(gun.Ammo(), reserveLeft - 30.0f * uiScale, top, bigH, ammoColor,
-                               gun.IsReloading() ? 0.35f : 1.0f);
-
-                if (gun.IsReloading())
-                {
-                    const float barW = 150.0f * uiScale;
-                    const float barH = 5.0f * uiScale;
-                    const float barX = screenWidth - margin - barW;
-                    const float barY = top - 14.0f * uiScale;
-                    hud.Rect(barX, barY, barW, barH, glm::vec3(0.0f), 0.55f);
-                    hud.Rect(barX, barY, barW * gun.ReloadProgress(), barH, glm::vec3(1.0f, 0.90f, 0.50f));
-                }
+                hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
+                         static_cast<float>(screenHeight),
+                         glm::vec3(0.12f, 0.02f, 0.02f), 0.62f);
+                const float barW = 280.0f * uiScale;
+                const float barX = static_cast<float>(screenWidth) * 0.5f - barW * 0.5f;
+                const float barY = static_cast<float>(screenHeight) * 0.5f + 38.0f * uiScale;
+                hud.DrawTextCentered("RESPAWNING",
+                                     static_cast<float>(screenWidth) * 0.5f,
+                                     static_cast<float>(screenHeight) * 0.5f - 20.0f * uiScale,
+                                     28.0f * uiScale, glm::vec3(1.0f));
+                hud.Rect(barX, barY, barW, 8.0f * uiScale, glm::vec3(0.05f), 0.95f);
+                hud.Rect(barX, barY, barW * combatState.RespawnProgress(),
+                         8.0f * uiScale, glm::vec3(0.95f, 0.38f, 0.28f));
             }
 
             // ---- Full-screen pause menu ----
@@ -3350,6 +3270,46 @@ static int RunApp()
                         menuSettingsToggleX + 60.0f * ui,
                         menuSettingsToggleY + 10.0f * ui,
                         12.0f * ui, glm::vec3(0.95f));
+
+                    const float sensitivityRowY = menuSettingsRowY + 92.0f * ui;
+                    const float fovRowY = menuSettingsRowY + 132.0f * ui;
+                    const float controlW = 42.0f * ui;
+                    const float controlH = 28.0f * ui;
+                    const float minusX = screenWidth - menuMargin - 92.0f * ui;
+                    const float plusX = screenWidth - menuMargin - 44.0f * ui;
+                    hud.DrawText("Mouse sensitivity",
+                                 menuMargin, sensitivityRowY + 6.0f * ui,
+                                 15.0f * ui, glm::vec3(0.94f));
+                    hud.DrawTextCentered(
+                        std::to_string(static_cast<int>(cameraSensitivity * 100.0f)),
+                        minusX - 54.0f * ui,
+                        sensitivityRowY + 7.0f * ui,
+                        13.0f * ui, glm::vec3(0.78f));
+                    hud.Rect(minusX, sensitivityRowY, controlW, controlH, rowColor);
+                    hud.DrawTextCentered("-", minusX + controlW * 0.5f,
+                                         sensitivityRowY + 7.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+                    hud.Rect(plusX, sensitivityRowY, controlW, controlH, rowColor);
+                    hud.DrawTextCentered("+", plusX + controlW * 0.5f,
+                                         sensitivityRowY + 7.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+
+                    hud.DrawText("Field of view",
+                                 menuMargin, fovRowY + 6.0f * ui,
+                                 15.0f * ui, glm::vec3(0.94f));
+                    hud.DrawTextCentered(
+                        std::to_string(static_cast<int>(cameraFov)),
+                        minusX - 54.0f * ui,
+                        fovRowY + 7.0f * ui,
+                        13.0f * ui, glm::vec3(0.78f));
+                    hud.Rect(minusX, fovRowY, controlW, controlH, rowColor);
+                    hud.DrawTextCentered("-", minusX + controlW * 0.5f,
+                                         fovRowY + 7.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+                    hud.Rect(plusX, fovRowY, controlW, controlH, rowColor);
+                    hud.DrawTextCentered("+", plusX + controlW * 0.5f,
+                                         fovRowY + 7.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
                 }
                 else if (menuTab == 3)
                 {

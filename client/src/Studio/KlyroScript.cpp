@@ -340,6 +340,30 @@ KlyroScriptResult RunKlyroScript(StudioProject& project)
             continue;
         }
 
+        if (statement.name == "remove")
+        {
+            if (!HasArguments(statement, 1, result.error))
+                return result;
+            std::string name;
+            if (!ReadName(statement, arguments, name, result.error))
+                return result;
+            bool removed = false;
+            for (auto part = project.parts.begin(); part != project.parts.end(); ++part)
+            {
+                if (part->name == name)
+                {
+                    project.parts.erase(part);
+                    removed = true;
+                    break;
+                }
+            }
+            if (removed)
+                continue;
+            result.error = "Line " + std::to_string(statement.line) +
+                ": no part named '" + name + "'";
+            return result;
+        }
+
         if (statement.name == "part")
         {
             if (!HasArguments(statement, 7, result.error))

@@ -172,3 +172,23 @@ if(WIN32)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../installer"
         "${CMAKE_CURRENT_BINARY_DIR}/installer")
 endif()
+
+enable_testing()
+add_executable(klyro-combat-state-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/combat_state_test.cpp"
+)
+target_include_directories(klyro-combat-state-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+add_test(NAME klyro-combat-state-test COMMAND klyro-combat-state-test)
+
+add_executable(klyro-script-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/klyro_script_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Studio/KlyroScript.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Studio/StudioProject.cpp"
+)
+target_include_directories(klyro-script-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(klyro-script-test PRIVATE glm::glm nlohmann_json::nlohmann_json)
+add_test(NAME klyro-script-test COMMAND klyro-script-test)
