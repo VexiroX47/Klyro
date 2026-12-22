@@ -1,14 +1,8 @@
 #include "Scene/Player.h"
+#include "Scene/Collision.h"
 #include "Scene/Raycast.h"
 
 #include <algorithm>
-
-static bool Overlaps(const Box& a, const Box& b)
-{
-    return a.min.x < b.max.x && a.max.x > b.min.x &&
-           a.min.y < b.max.y && a.max.y > b.min.y &&
-           a.min.z < b.max.z && a.max.z > b.min.z;
-}
 
 Box Player::GetBox() const
 {
@@ -84,20 +78,19 @@ void Player::MoveAxis(int axis, float amount, const std::vector<Box>& colliders)
 
     for (const Box& box : colliders)
     {
-        if (!Overlaps(GetBox(), box))
+        if (!BoxesOverlap(GetBox(), box))
         {
             continue;
         }
 
+        const glm::vec2 boxBounds = BoxProjection(box, axis);
         if (amount > 0.0f)
         {
-            // moving in the and direction: stop at the boxs near face
-            position[axis] = (axis == 1) ? box.min.y - height : box.min[axis] - radius;
+            position[axis] = boxBounds.x - (axis == 1 ? height : radius);
         }
         else
         {
-            // moving in the opposite direction: stop at the boxs far face
-            position[axis] = (axis == 1) ? box.max.y : box.max[axis] + radius;
+            position[axis] = boxBounds.y + (axis == 1 ? 0.0f : radius);
             if (axis == 1)
             {
                 onGround = true;   // landed on top of a box

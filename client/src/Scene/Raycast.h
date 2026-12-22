@@ -5,7 +5,9 @@
 #include <limits>
 #include <vector>
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 
+#include "Scene/Collision.h"
 #include "Scene/Player.h"
 
 struct RayHit
@@ -21,24 +23,34 @@ struct RayHit
 inline bool RayVsBox(const glm::vec3& origin, const glm::vec3& dir, const Box& box,
                      float& distance, glm::vec3& normal)
 {
+    const glm::mat4 transform = BoxTransform(box);
+    const glm::mat4 inverseTransform = glm::inverse(transform);
+    const glm::vec3 localOrigin = glm::vec3(
+        inverseTransform * glm::vec4(origin, 1.0f));
+    const glm::vec3 localDir = glm::vec3(
+        inverseTransform * glm::vec4(dir, 0.0f));
+    const glm::vec3 center = (box.min + box.max) * 0.5f;
+    const glm::vec3 localMin = box.min - center;
+    const glm::vec3 localMax = box.max - center;
+
     float tNear = 0.0f;
     float tFar = std::numeric_limits<float>::max();
     glm::vec3 hitNormal(0.0f);
 
     for (int axis = 0; axis < 3; ++axis)
     {
-        if (std::abs(dir[axis]) < 1e-8f)
+        if (std::abs(localDir[axis]) < 1e-8f)
         {
-            // Ray runs parallel to these faces: it must already be between them
-            if (origin[axis] < box.min[axis] || origin[axis] > box.max[axis])
+            if (localOrigin[axis] < localMin[axis] ||
+                localOrigin[axis] > localMax[axis])
             {
                 return false;
             }
             continue;
         }
 
-        float t1 = (box.min[axis] - origin[axis]) / dir[axis];
-        float t2 = (box.max[axis] - origin[axis]) / dir[axis];
+        float t1 = (localMin[axis] - localOrigin[axis]) / localDir[axis];
+        float t2 = (localMax[axis] - localOrigin[axis]) / localDir[axis];
         float enterSign = -1.0f;   // entering through the min face: the face points the other way
         if (t1 > t2)
         {
@@ -65,7 +77,7 @@ inline bool RayVsBox(const glm::vec3& origin, const glm::vec3& dir, const Box& b
     }
 
     distance = tNear;
-    normal = hitNormal;
+    normal = glm::normalize(glm::mat3(transform) * hitNormal);
     return true;
 }
 
@@ -81,10 +93,11 @@ inline RayHit Raycast(const glm::vec3& origin, const glm::vec3& direction, float
     {
         float distance;
         glm::vec3 normal;
-        const Box paddedBox{
+        Box paddedBox{
             boxes[i].min - glm::vec3(padding),
             boxes[i].max + glm::vec3(padding)
         };
+        paddedBox.rotation = boxes[i].rotation;
         if (RayVsBox(origin, dir, paddedBox, distance, normal) && distance < best.distance)
         {
             best.hit = true;

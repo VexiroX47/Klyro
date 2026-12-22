@@ -279,6 +279,7 @@ static int RunApp()
                 {blockPosition.x + half.x, blockPosition.y + part.size.y,
                  blockPosition.z + half.z},
             };
+            colliders.back().rotation = part.rotation;
             if (!hasSpawn && (part.name == "SpawnPlatform" || part.name == "Spawn"))
             {
                 spawn = part.position + glm::vec3(0.0f, part.size.y * 0.5f, 0.0f);
@@ -1003,23 +1004,34 @@ static int RunApp()
         const float menuBtnX = 12.0f * ui;
         const float chatBtnX = menuBtnX + btnSize + btnGap;
 
-        const float menuNavHeight = 54.0f * ui;
-        const float menuMargin = 18.0f * ui;
-        const float menuInviteY = menuNavHeight + 16.0f * ui;
-        const float menuInviteHeight = 42.0f * ui;
-        const float menuPeopleRowsY = menuInviteY + menuInviteHeight + 10.0f * ui;
-        const float menuPlayerRowHeight = 54.0f * ui;
+        const float menuPanelWidth =
+            std::min(900.0f * ui, static_cast<float>(screenWidth) - 32.0f * ui);
+        const float menuPanelHeight =
+            std::min(560.0f * ui, static_cast<float>(screenHeight) - 32.0f * ui);
+        const float menuPanelX = (static_cast<float>(screenWidth) - menuPanelWidth) * 0.5f;
+        const float menuPanelY = (static_cast<float>(screenHeight) - menuPanelHeight) * 0.5f;
+        const float menuHeaderHeight = 48.0f * ui;
+        const float menuNavHeight = 106.0f * ui;
+        const float menuMargin = 26.0f * ui;
+        const float menuContentTop = menuPanelY + menuNavHeight + 18.0f * ui;
+        const float menuInviteY = menuContentTop;
+        const float menuInviteHeight = 44.0f * ui;
+        const float menuPeopleRowsY = menuInviteY + menuInviteHeight + 12.0f * ui;
+        const float menuPlayerRowHeight = 58.0f * ui;
         const size_t menuVisiblePlayers = static_cast<size_t>(std::max(
-            1.0f, std::floor((screenHeight - menuPeopleRowsY - menuMargin) /
+            1.0f, std::floor((menuPanelY + menuPanelHeight - menuPeopleRowsY -
+                              menuMargin) /
                              menuPlayerRowHeight)));
         const float menuHomeButtonWidth =
-            std::min(360.0f * ui, screenWidth - 2.0f * menuMargin);
+            std::min(360.0f * ui, menuPanelWidth - 2.0f * menuMargin);
         const float menuHomeButtonHeight = 48.0f * ui;
-        const float menuHomeButtonX = (screenWidth - menuHomeButtonWidth) * 0.5f;
-        const float menuResumeY = screenHeight * 0.42f;
+        const float menuHomeButtonX =
+            menuPanelX + (menuPanelWidth - menuHomeButtonWidth) * 0.5f;
+        const float menuResumeY = menuPanelY + menuPanelHeight * 0.52f;
         const float menuLeaveY = menuResumeY + menuHomeButtonHeight + 16.0f * ui;
-        const float menuSettingsRowY = menuNavHeight + 34.0f * ui;
-        const float menuSettingsToggleX = screenWidth - menuMargin - 120.0f * ui;
+        const float menuSettingsRowY = menuContentTop;
+        const float menuSettingsToggleX =
+            menuPanelX + menuPanelWidth - menuMargin - 120.0f * ui;
         const float menuSettingsToggleY = menuSettingsRowY + 12.0f * ui;
 
         const float chatX = 12.0f * ui;
@@ -1151,11 +1163,15 @@ static int RunApp()
             if (menuOpen)
             {
                 const float menuTabWidth =
-                    static_cast<float>(screenWidth) / 6.0f;
-                if (mousePosition.y <= menuNavHeight)
+                    menuPanelWidth / 6.0f;
+                if (mousePosition.x >= menuPanelX &&
+                    mousePosition.x <= menuPanelX + menuPanelWidth &&
+                    mousePosition.y >= menuPanelY + menuHeaderHeight &&
+                    mousePosition.y <= menuPanelY + menuNavHeight)
                 {
                     menuTab = std::clamp(
-                        static_cast<int>(mousePosition.x / menuTabWidth), 0, 5);
+                        static_cast<int>((mousePosition.x - menuPanelX) /
+                                         menuTabWidth), 0, 5);
                 }
                 else if (menuTab == 0 &&
                          inside(menuHomeButtonX, menuResumeY, menuHomeButtonWidth,
@@ -1175,7 +1191,7 @@ static int RunApp()
                 else if (menuTab == 1)
                 {
                     const float addFriendX =
-                        screenWidth - menuMargin - 132.0f * ui;
+                        menuPanelX + menuPanelWidth - menuMargin - 132.0f * ui;
                     const size_t visibleCount = std::min(
                         menuVisiblePlayers,
                         menuPlayerList.size() -
@@ -2822,39 +2838,64 @@ static int RunApp()
             if (menuOpen)
             {
                 hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
-                         static_cast<float>(screenHeight), glm::vec3(0.025f, 0.030f, 0.040f), 0.96f);
-                hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth), menuNavHeight,
-                         glm::vec3(0.045f, 0.050f, 0.060f), 1.0f);
-                hud.Rect(0.0f, menuNavHeight - 1.0f * ui,
-                         static_cast<float>(screenWidth), 1.0f * ui,
-                         glm::vec3(0.20f, 0.22f, 0.25f), 1.0f);
+                         static_cast<float>(screenHeight), glm::vec3(0.015f, 0.020f, 0.030f), 0.68f);
+                hud.Rect(menuPanelX + 7.0f * ui, menuPanelY + 9.0f * ui,
+                         menuPanelWidth, menuPanelHeight, glm::vec3(0.0f), 0.38f);
+                hud.Rect(menuPanelX, menuPanelY, menuPanelWidth, menuPanelHeight,
+                         glm::vec3(0.055f, 0.065f, 0.080f), 1.0f);
+                hud.Rect(menuPanelX, menuPanelY, 4.0f * ui, menuPanelHeight,
+                         glm::vec3(0.30f, 0.58f, 0.96f), 1.0f);
+                hud.Rect(menuPanelX, menuPanelY, menuPanelWidth,
+                         menuHeaderHeight, glm::vec3(0.075f, 0.088f, 0.108f), 1.0f);
+                hud.DrawText("PAUSED", menuPanelX + menuMargin,
+                             menuPanelY + 8.0f * ui, 16.0f * ui,
+                             glm::vec3(0.96f));
+                hud.DrawText(activeGameGenre.empty() ? "KLYRO" : activeGameGenre,
+                             menuPanelX + menuMargin,
+                             menuPanelY + 29.0f * ui, 10.0f * ui,
+                             glm::vec3(0.56f, 0.62f, 0.70f));
+                hud.DrawText("ESC TO CLOSE",
+                             menuPanelX + menuPanelWidth - menuMargin - 104.0f * ui,
+                             menuPanelY + 17.0f * ui, 10.0f * ui,
+                             glm::vec3(0.56f, 0.62f, 0.70f));
+                hud.Rect(menuPanelX, menuPanelY + menuHeaderHeight,
+                         menuPanelWidth, menuNavHeight - menuHeaderHeight,
+                         glm::vec3(0.040f, 0.048f, 0.060f), 1.0f);
+                hud.Rect(menuPanelX + menuMargin,
+                         menuPanelY + menuNavHeight - 1.0f * ui,
+                         menuPanelWidth - 2.0f * menuMargin, 1.0f * ui,
+                         glm::vec3(0.16f, 0.18f, 0.22f), 1.0f);
 
                 const char* menuTabs[] = {
                     "HOME", "PEOPLE", "SETTINGS", "REPORT", "HELP", "RECORD",
                 };
                 const float menuTabWidth =
-                    static_cast<float>(screenWidth) / 6.0f;
+                    menuPanelWidth / 6.0f;
                 for (int i = 0; i < 6; ++i)
                 {
-                    const float tabX = menuTabWidth * static_cast<float>(i);
+                    const float tabX =
+                        menuPanelX + menuTabWidth * static_cast<float>(i);
                     if (i == menuTab)
                     {
-                        hud.Rect(tabX, menuNavHeight - 3.0f * ui,
-                                 menuTabWidth, 3.0f * ui,
-                                 glm::vec3(0.82f, 0.84f, 0.87f), 1.0f);
+                        hud.Rect(tabX + 8.0f * ui,
+                                 menuPanelY + menuNavHeight - 3.0f * ui,
+                                 menuTabWidth - 16.0f * ui, 3.0f * ui,
+                                 glm::vec3(0.30f, 0.58f, 0.96f), 1.0f);
                     }
                     hud.DrawTextCentered(
                         menuTabs[i], tabX + menuTabWidth * 0.5f,
-                        (menuNavHeight - 14.0f * ui) * 0.5f,
-                        14.0f * ui,
-                        i == menuTab ? glm::vec3(0.95f) : glm::vec3(0.60f));
+                        menuPanelY + menuHeaderHeight +
+                            (menuNavHeight - menuHeaderHeight - 12.0f * ui) * 0.5f,
+                        12.0f * ui,
+                        i == menuTab ? glm::vec3(0.96f) : glm::vec3(0.58f));
                 }
 
                 const glm::vec3 rowColor(0.105f, 0.115f, 0.125f);
                 if (menuTab == 0)
                 {
                     hud.DrawTextCentered("GAME MENU", screenWidth * 0.5f,
-                                         screenHeight * 0.30f, 22.0f * ui,
+                                         menuPanelY + menuNavHeight + 42.0f * ui,
+                                         22.0f * ui,
                                          glm::vec3(0.92f));
                     const bool resumeHover = inside(
                         menuHomeButtonX, menuResumeY, menuHomeButtonWidth,
@@ -2880,11 +2921,11 @@ static int RunApp()
                 }
                 else if (menuTab == 1)
                 {
-                    hud.Rect(menuMargin, menuInviteY,
-                             screenWidth - 2.0f * menuMargin, menuInviteHeight,
+                    hud.Rect(menuPanelX + menuMargin, menuInviteY,
+                             menuPanelWidth - 2.0f * menuMargin, menuInviteHeight,
                              rowColor, 1.0f);
                     hud.DrawText("Invite friends to join",
-                                 menuMargin + 18.0f * ui,
+                                 menuPanelX + menuMargin + 18.0f * ui,
                                  menuInviteY + 14.0f * ui,
                                  14.0f * ui, glm::vec3(0.90f));
 
@@ -2900,8 +2941,8 @@ static int RunApp()
                         const float rowY = menuPeopleRowsY +
                             static_cast<float>(row) * menuPlayerRowHeight;
                         const auto& playerEntry = menuPlayerList[playerIndex];
-                        hud.Rect(menuMargin, rowY,
-                                 screenWidth - 2.0f * menuMargin,
+                        hud.Rect(menuPanelX + menuMargin, rowY,
+                                 menuPanelWidth - 2.0f * menuMargin,
                                  menuPlayerRowHeight - 4.0f * ui,
                                  rowColor, 1.0f);
                         const std::string name = playerEntry.value(
@@ -2909,17 +2950,20 @@ static int RunApp()
                         const glm::vec3 avatarColor = AvatarColor(
                             playerEntry.value("avatarColor", std::string("blue")));
                         const float avatarSize = 34.0f * ui;
-                        hud.Rect(menuMargin + 12.0f * ui, rowY + 6.0f * ui,
+                        hud.Rect(menuPanelX + menuMargin + 12.0f * ui,
+                                 rowY + 6.0f * ui,
                                  avatarSize, avatarSize, avatarColor, 1.0f);
                         hud.DrawText(name.substr(0, 28),
-                                     menuMargin + 56.0f * ui, rowY + 9.0f * ui,
+                                     menuPanelX + menuMargin + 56.0f * ui,
+                                     rowY + 9.0f * ui,
                                      14.0f * ui, glm::vec3(0.94f));
                         const bool isSelf = playerEntry.value("isSelf", false);
                         hud.DrawText(isSelf ? "You" : "In this server",
-                                     menuMargin + 56.0f * ui, rowY + 29.0f * ui,
+                                     menuPanelX + menuMargin + 56.0f * ui,
+                                     rowY + 29.0f * ui,
                                      11.0f * ui, glm::vec3(0.58f));
                         const float addFriendX =
-                            screenWidth - menuMargin - 132.0f * ui;
+                            menuPanelX + menuPanelWidth - menuMargin - 132.0f * ui;
                         const float buttonHeight =
                             menuPlayerRowHeight - 8.0f * ui;
                         const bool addHover = !isSelf &&
@@ -2937,21 +2981,23 @@ static int RunApp()
                     if (menuPlayerList.empty())
                     {
                         hud.DrawText("No players are currently listed.",
-                                     menuMargin + 12.0f * ui,
+                                     menuPanelX + menuMargin + 12.0f * ui,
                                      menuPeopleRowsY + 12.0f * ui,
                                      14.0f * ui, glm::vec3(0.65f));
                     }
                 }
                 else if (menuTab == 2)
                 {
-                    hud.DrawText("GAME SETTINGS", menuMargin,
+                    hud.DrawText("GAME SETTINGS", menuPanelX + menuMargin,
                                  menuSettingsRowY, 14.0f * ui,
                                  glm::vec3(0.93f));
                     hud.DrawText("Shift Lock",
-                                 menuMargin, menuSettingsRowY + 28.0f * ui,
+                                 menuPanelX + menuMargin,
+                                 menuSettingsRowY + 28.0f * ui,
                                  15.0f * ui, glm::vec3(0.94f));
                     hud.DrawText("Press Shift to toggle mouse lock instead of holding Alt.",
-                                 menuMargin, menuSettingsRowY + 52.0f * ui,
+                                 menuPanelX + menuMargin,
+                                 menuSettingsRowY + 52.0f * ui,
                                  12.0f * ui, glm::vec3(0.58f));
                     const bool toggleHover = inside(
                         menuSettingsToggleX, menuSettingsToggleY,
@@ -2969,40 +3015,37 @@ static int RunApp()
                 }
                 else if (menuTab == 3)
                 {
-                    hud.DrawText("REPORT A PLAYER", menuMargin,
-                                 menuNavHeight + 42.0f * ui,
+                    hud.DrawText("REPORT A PLAYER", menuPanelX + menuMargin,
+                                 menuContentTop + 20.0f * ui,
                                  16.0f * ui, glm::vec3(0.93f));
                     hud.DrawText("Choose People to view players in this server.",
-                                 menuMargin,
-                                 menuNavHeight + 72.0f * ui,
+                                 menuPanelX + menuMargin, menuContentTop + 50.0f * ui,
                                  13.0f * ui, glm::vec3(0.60f));
                 }
                 else if (menuTab == 4)
                 {
-                    hud.DrawText("CONTROLS", menuMargin,
-                                 menuNavHeight + 42.0f * ui,
+                    hud.DrawText("CONTROLS", menuPanelX + menuMargin,
+                                 menuContentTop + 20.0f * ui,
                                  16.0f * ui, glm::vec3(0.93f));
                     hud.DrawText("WASD  Move     SPACE  Jump     SHIFT  Sprint",
-                                 menuMargin,
-                                 menuNavHeight + 76.0f * ui,
+                                 menuPanelX + menuMargin, menuContentTop + 54.0f * ui,
                                  13.0f * ui, glm::vec3(0.72f));
                     hud.DrawText("ESC  Open or close this menu     /  Open chat",
-                                 menuMargin,
-                                 menuNavHeight + 102.0f * ui,
+                                 menuPanelX + menuMargin, menuContentTop + 80.0f * ui,
                                  13.0f * ui, glm::vec3(0.72f));
                 }
                 else
                 {
                     hud.DrawText("RECORDING IS NOT AVAILABLE",
-                                 menuMargin,
-                                 menuNavHeight + 42.0f * ui,
+                                 menuPanelX + menuMargin, menuContentTop + 20.0f * ui,
                                  16.0f * ui, glm::vec3(0.80f));
                 }
 
                 if (!pageStatus.empty() && menuTab == 1)
                 {
                     hud.DrawText(pageStatus.substr(0, 80),
-                                 menuMargin, screenHeight - 22.0f * ui,
+                                 menuPanelX + menuMargin,
+                                 menuPanelY + menuPanelHeight - 22.0f * ui,
                                  11.0f * ui,
                                  pageStatusIsError
                                      ? glm::vec3(0.92f, 0.42f, 0.38f)
