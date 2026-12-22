@@ -85,10 +85,8 @@ public:
     }
 
     // A filled rectangle, in pixels. (0, 0) is the top-left corner of the screen.
-    void Rect(float x, float y, float w, float h, const glm::vec3& color, float alpha = 1.0f,
-              float radius = 0.0f) const
+    void Rect(float x, float y, float w, float h, const glm::vec3& color, float alpha = 1.0f) const
     {
-        m_Shader.SetFloat("radius", radius);
         m_Shader.SetVec3("rectPos", glm::vec3(x, y, 0.0f));
         m_Shader.SetVec3("rectSize", glm::vec3(w, h, 0.0f));
         m_Shader.SetVec3("color", color);
@@ -129,36 +127,6 @@ public:
         {
             Rect(b[0], b[1], b[2], b[3], color);
         }
-    }
-
-    void Panel(float x, float y, float w, float h, const glm::vec3& fill,
-               float radius = 12.0f) const
-    {
-        Rect(x, y, w, h, glm::vec3(0.095f, 0.102f, 0.118f), 1.0f, radius);
-        Rect(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, fill, 1.0f, radius - 1.0f);
-    }
-
-    float TextWidth(const std::string& text, float height) const
-    {
-        if (!m_FontReady)
-            return static_cast<float>(text.length()) * 6.0f * (height / 7.0f);
-
-        const float scale = stbtt_ScaleForPixelHeight(&m_Font, height);
-        float width = 0.0f;
-        for (size_t i = 0; i < text.size(); ++i)
-        {
-            const int character = static_cast<unsigned char>(text[i]);
-            int advance = 0;
-            int bearing = 0;
-            stbtt_GetCodepointHMetrics(&m_Font, character, &advance, &bearing);
-            if (i > 0)
-            {
-                width += stbtt_GetCodepointKernAdvance(
-                    &m_Font, static_cast<unsigned char>(text[i - 1]), character) * scale;
-            }
-            width += advance * scale;
-        }
-        return width;
     }
 
     void DrawText(const std::string& text, float x, float y, float height,
@@ -276,7 +244,7 @@ public:
     void DrawTextCentered(const std::string& text, float centerX, float y, float height,
                           const glm::vec3& color, float alpha = 1.0f) const
     {
-        const float textWidth = TextWidth(text, height);
+        float textWidth = static_cast<float>(text.length()) * 6.0f * (height / 7.0f);
         DrawText(text, centerX - textWidth * 0.5f, y, height, color, alpha);
     }
 
