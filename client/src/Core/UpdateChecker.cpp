@@ -2,7 +2,9 @@
 
 #ifdef _WIN32
 
+#ifndef CPPHTTPLIB_OPENSSL_SUPPORT
 #define CPPHTTPLIB_OPENSSL_SUPPORT
+#endif
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
@@ -580,7 +582,7 @@ bool CheckForUpdatesAndLaunch()
     windowClass.cbSize = sizeof(windowClass);
     windowClass.lpfnWndProc = UpdateWindowProcedure;
     windowClass.hInstance = GetModuleHandleW(nullptr);
-    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     windowClass.hbrBackground = g_backgroundBrush;
     windowClass.lpszClassName = kWindowClassName;
     if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
