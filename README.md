@@ -60,6 +60,11 @@ $env:KLYRO_API_URL="http://127.0.0.1:8080"
 client toolchains omit it. Windows build output includes the UAC source, license,
 and bundled detection lists alongside the executable.
 
+While a game launches, the dashboard shows whether it is loading a Studio project,
+joining the game server, or starting anti-cheat protection. If a stage takes longer
+than 30 seconds, the status warns that launch remains blocked; protected games do
+not start until anti-cheat initialization succeeds.
+
 Install CMake, Visual C++, and vcpkg. With vcpkg as an environment-wide toolchain:
 
 ```powershell
