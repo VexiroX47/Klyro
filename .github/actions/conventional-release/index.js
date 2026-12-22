@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const { execFileSync } = require("node:child_process");
 const {
   DEFAULT_TYPES,
@@ -40,12 +41,28 @@ function allowedTypes() {
   return types;
 }
 
+function resolveAndValidateOutputFile(outputFile) {
+  const resolvedOutput = path.resolve(outputFile);
+  const runnerTemp = path.resolve(process.env.RUNNER_TEMP || os.tmpdir());
+  const relative = path.relative(runnerTemp, resolvedOutput);
+  const isWithinRunnerTemp = relative && !relative.startsWith("..") && !path.isAbsolute(relative);
+  const baseName = path.basename(resolvedOutput);
+  const looksLikeGitHubOutputFile = /^set_output_[a-f0-9-]+$/i.test(baseName);
+
+  if (!isWithinRunnerTemp || !looksLikeGitHubOutputFile) {
+    throw new Error("Invalid GITHUB_OUTPUT path.");
+  }
+
+  return resolvedOutput;
+}
+
 function writeOutput(name, value) {
   const outputFile = process.env.GITHUB_OUTPUT;
   if (!outputFile) return;
+  const validatedOutputFile = resolveAndValidateOutputFile(outputFile);
   let delimiter = `ghadelimiter_${Math.random().toString(36).slice(2)}`;
   while (String(value).includes(delimiter)) delimiter += "x";
-  fs.appendFileSync(outputFile, `${name}<<${delimiter}\n${value}\n${delimiter}\n`);
+  fs.appendFileSync(validatedOutputFile, `${name}<<${delimiter}\n${value}\n${delimiter}\n`);
 }
 
 function runGit(args) {
