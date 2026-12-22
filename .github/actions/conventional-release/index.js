@@ -15,7 +15,40 @@ const {
   parseVersion,
 } = require("./lib");
 
-const apiUrl = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
+function parseAllowedApiHosts() {
+  const raw = process.env.INPUT_ALLOWED_GITHUB_API_HOSTS || "";
+  if (!raw.trim()) return [];
+  const hosts = raw.split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
+  if (hosts.some((host) => !/^(?:[a-z0-9-]+\.)*[a-z0-9-]+$/.test(host))) {
+    throw new Error('Input "allowed-github-api-hosts" must be a comma-separated list of valid hostnames.');
+  }
+  return hosts;
+}
+
+function resolveApiUrl() {
+  const candidate = process.env.GITHUB_API_URL || "https://api.github.com";
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error(`Invalid GITHUB_API_URL: ${candidate}`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error("GITHUB_API_URL must use https.");
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const allowedHosts = new Set(["api.github.com", ...parseAllowedApiHosts()]);
+  if (!allowedHosts.has(host)) {
+    throw new Error(
+      `GITHUB_API_URL host "${host}" is not allowed. Use api.github.com or configure INPUT_ALLOWED_GITHUB_API_HOSTS.`,
+    );
+  }
+
+  return parsed.origin.replace(/\/$/, "");
+}
+
+const apiUrl = resolveApiUrl();
 const repository = process.env.GITHUB_REPOSITORY;
 const token = process.env.INPUT_TOKEN;
 
