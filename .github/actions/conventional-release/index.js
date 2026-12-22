@@ -9,6 +9,7 @@ const {
   buildChangelog,
   calculateBump,
   compareVersions,
+  getInvalidPullRequestCommits,
   incrementVersion,
   parseConventionalCommit,
   parseGitLog,
@@ -150,15 +151,9 @@ async function validatePullRequest() {
     scopesRequired: booleanInput("scopes-required", false),
     breakingChanges: booleanInput("breaking-changes", true),
   };
-  const failures = [];
-
-  for (const commit of commits) {
-    const message = commit.commit && commit.commit.message;
-    const parsed = parseConventionalCommit(message, options);
-    if (!parsed.valid) {
-      failures.push(`- ${commit.sha.slice(0, 7)}: ${JSON.stringify((message || "").split(/\r?\n/)[0])}\n  ${parsed.error}`);
-    }
-  }
+  const failures = getInvalidPullRequestCommits(commits, options).map((commit) =>
+    `- ${commit.sha.slice(0, 7)}: ${JSON.stringify(commit.header)}\n  ${commit.error}`,
+  );
 
   if (failures.length) {
     throw new Error(

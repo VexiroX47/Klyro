@@ -54,6 +54,24 @@ function parseConventionalCommit(message, options = {}) {
   };
 }
 
+function getInvalidPullRequestCommits(commits, options = {}) {
+  const failures = [];
+  for (const commit of commits) {
+    if (Array.isArray(commit.parents) && commit.parents.length > 1) continue;
+
+    const message = commit.commit && commit.commit.message;
+    const parsed = parseConventionalCommit(message, options);
+    if (!parsed.valid) {
+      failures.push({
+        sha: commit.sha,
+        header: (message || "").split(/\r?\n/)[0],
+        error: parsed.error,
+      });
+    }
+  }
+  return failures;
+}
+
 function parseVersion(version) {
   const match =
     /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/.exec(
@@ -206,6 +224,7 @@ module.exports = {
   buildChangelog,
   calculateBump,
   compareVersions,
+  getInvalidPullRequestCommits,
   incrementVersion,
   parseConventionalCommit,
   parseGitLog,

@@ -6,6 +6,7 @@ const {
   buildChangelog,
   calculateBump,
   compareVersions,
+  getInvalidPullRequestCommits,
   incrementVersion,
   parseConventionalCommit,
   parseGitLog,
@@ -34,6 +35,32 @@ test("rejects malformed, disallowed, and incorrectly scoped commits", () => {
     parseConventionalCommit("feat!: redesign API", { breakingChanges: false }).valid,
     false,
   );
+});
+
+test("validates pull request commits and ignores merge commits", () => {
+  const failures = getInvalidPullRequestCommits([
+    {
+      sha: "abcdef0",
+      commit: { message: "feat(client): add controls" },
+      parents: [{ sha: "parent-a" }],
+    },
+    {
+      sha: "1234567",
+      commit: { message: "Merge branch 'main' into feature" },
+      parents: [{ sha: "parent-a" }, { sha: "parent-b" }],
+    },
+  ]);
+  assert.deepEqual(failures, []);
+
+  const invalid = getInvalidPullRequestCommits([
+    {
+      sha: "7654321",
+      commit: { message: "Update client" },
+      parents: [{ sha: "parent-a" }],
+    },
+  ]);
+  assert.equal(invalid.length, 1);
+  assert.equal(invalid[0].header, "Update client");
 });
 
 test("selects the highest semantic version bump", () => {

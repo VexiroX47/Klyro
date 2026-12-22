@@ -1,23 +1,19 @@
 name: Publish semantic release
 
 on:
-  pull_request_target:
-    types:
-      - closed
+  push:
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: semantic-release-${{ github.event.pull_request.base.ref }}
+  group: semantic-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   prepare:
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.base.ref == (vars.RELEASE_BRANCH || 'main')
+    if: github.ref_name == (vars.RELEASE_BRANCH || 'main')
     runs-on: ubuntu-latest
     permissions:
       contents: write
