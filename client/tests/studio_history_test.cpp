@@ -10,7 +10,7 @@ int main()
     StudioProject project;
     project.parts.push_back({
         "Block", {0.0f, 1.0f, 0.0f}, {2.0f, 2.0f, 2.0f},
-        {0.0f}, {0.25f, 0.62f, 0.9f},
+        glm::vec3(0.0f), {0.25f, 0.62f, 0.9f},
     });
 
     StudioHistory history;
