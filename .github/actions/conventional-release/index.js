@@ -9,10 +9,12 @@ const {
   buildChangelog,
   calculateBump,
   compareVersions,
+  getInvalidPullRequestCommits,
   incrementVersion,
   parseConventionalCommit,
   parseGitLog,
   parseVersion,
+  readActionInput,
 } = require("./lib");
 
 function parseAllowedApiHosts() {
@@ -53,8 +55,7 @@ const repository = process.env.GITHUB_REPOSITORY;
 const token = process.env.INPUT_TOKEN;
 
 function input(name, fallback = "") {
-  const value = process.env[`INPUT_${name.replace(/-/g, "_").toUpperCase()}`];
-  return value === undefined || value === "" ? fallback : value;
+  return readActionInput(process.env, name, fallback);
 }
 
 function booleanInput(name, fallback) {
@@ -150,15 +151,9 @@ async function validatePullRequest() {
     scopesRequired: booleanInput("scopes-required", false),
     breakingChanges: booleanInput("breaking-changes", true),
   };
-  const failures = [];
-
-  for (const commit of commits) {
-    const message = commit.commit && commit.commit.message;
-    const parsed = parseConventionalCommit(message, options);
-    if (!parsed.valid) {
-      failures.push(`- ${commit.sha.slice(0, 7)}: ${JSON.stringify((message || "").split(/\r?\n/)[0])}\n  ${parsed.error}`);
-    }
-  }
+  const failures = getInvalidPullRequestCommits(commits, options).map((commit) =>
+    `- ${commit.sha.slice(0, 7)}: ${JSON.stringify(commit.header)}\n  ${commit.error}`,
+  );
 
   if (failures.length) {
     throw new Error(

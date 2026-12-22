@@ -109,24 +109,26 @@ baseline before the first automated release; the first release increments that
 baseline according to its commits.
 
 `Validate Conventional Commits` runs for opened, synchronized, reopened, and
-ready-for-review pull requests. It uses `pull_request_target` only to run the
-trusted action from the PR's base revision; it reads PR commit metadata through
-the GitHub API and does not check out or execute PR code. Invalid headers fail
-the check with the commit hash, offending header, and correction guidance.
+ready-for-review pull requests. It checks out the PR's trusted base revision
+and reads PR commit metadata through the GitHub API; it does not check out or
+execute PR code. Invalid headers fail the check with the commit hash,
+offending header, and correction guidance. Merge commits are excluded from
+validation; each individual commit must still use an allowed header.
 In **Settings > Rules > Rulesets**, target the release branch, enable required
 status checks, and select the exact `Validate Conventional Commits` check to
 prevent merging invalid PRs. The working workflow examples are
 `.github/workflows/commit-validation.yml` and
 `.github/workflows/semantic-release.yml`.
 
-The `Publish semantic release` workflow runs only after a PR is merged to the
-configured release branch. By default that branch is `main`; set the repository
-Actions variable `RELEASE_BRANCH` to change it. The workflow finds the latest
-reachable `vX.Y.Z` tag, validates the commits since that tag, calculates the
-next version, generates dated notes with commit hashes and associated PR links,
-builds the Windows client with the new version embedded, and publishes
-`Klyro-Setup.exe` and `Klyro-windows-x64.zip`. Release runs are serialized to
-avoid concurrent duplicate versions.
+The `Publish semantic release` workflow runs on pushes to the configured
+release branch and skips other branches. By default that branch is `main`; set
+the repository Actions variable `RELEASE_BRANCH` to change it. This push-based
+trigger avoids requiring the restricted `pull_request_target` event. The
+workflow finds the latest reachable `vX.Y.Z` tag, validates the commits since
+that tag, calculates the next version, generates dated notes with commit hashes
+and associated PR links, builds the Windows client with the new version
+embedded, and publishes `Klyro-Setup.exe` and `Klyro-windows-x64.zip`. Release
+runs are serialized to avoid concurrent duplicate versions.
 
 To reuse the action from another workflow in this repository, check out a
 trusted revision and invoke the relevant mode:
@@ -135,7 +137,7 @@ trusted revision and invoke the relevant mode:
 name: Validate Conventional Commits
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
