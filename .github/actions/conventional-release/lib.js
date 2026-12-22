@@ -79,6 +79,24 @@ function getInvalidPullRequestCommits(commits, options = {}) {
   return failures;
 }
 
+function parseReleaseCommits(commits, options = {}) {
+  const parsedCommits = [];
+  const invalidCommits = [];
+  for (const commit of commits) {
+    const parsed = parseConventionalCommit(commit.message, options);
+    if (parsed.valid) {
+      parsedCommits.push({ ...commit, parsed });
+    } else {
+      invalidCommits.push({
+        sha: commit.sha,
+        subject: commit.subject || (commit.message || "").split(/\r?\n/)[0],
+        error: parsed.error,
+      });
+    }
+  }
+  return { parsedCommits, invalidCommits };
+}
+
 function parseVersion(version) {
   const match =
     /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/.exec(
@@ -235,6 +253,7 @@ module.exports = {
   incrementVersion,
   parseConventionalCommit,
   parseGitLog,
+  parseReleaseCommits,
   parseVersion,
   readActionInput,
 };
