@@ -13,8 +13,8 @@ Thank you for helping improve Klyro. Contributions of code, documentation, bug r
 
 Klyro requires:
 
-- A C++20-compatible compiler
-- CMake 3.16 or newer
+- A C++26-compatible compiler
+- CMake 3.30 or newer
 - SQLite3
 - OpenSSL
 - cpp-httplib

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.30)
 project(KlyroClient VERSION 1.0.0 LANGUAGES CXX C)
 
 set(KLYRO_CLIENT_VERSION "${PROJECT_VERSION}" CACHE STRING
@@ -33,7 +33,7 @@ if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     )
 
     add_library(klyro-ultimate-anticheat STATIC ${KLYRO_UAC_SOURCES})
-    target_compile_features(klyro-ultimate-anticheat PUBLIC cxx_std_20)
+    target_compile_features(klyro-ultimate-anticheat PUBLIC cxx_std_26)
     target_include_directories(klyro-ultimate-anticheat PUBLIC "${KLYRO_UAC_ROOT}")
     target_compile_definitions(klyro-ultimate-anticheat PRIVATE
         KLYRO_ENABLE_UAC_RUNTIME_PREVENTIONS=1
@@ -112,7 +112,7 @@ set_target_properties(klyro-client PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}"
     RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}"
 )
-target_compile_features(klyro-client PRIVATE cxx_std_20)
+target_compile_features(klyro-client PRIVATE cxx_std_26)
 target_compile_definitions(klyro-client PRIVATE
     "KLYRO_CLIENT_VERSION=\"${KLYRO_CLIENT_VERSION}\""
 )

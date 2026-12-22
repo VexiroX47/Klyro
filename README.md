@@ -1,6 +1,6 @@
 # Klyro
 
-A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
+A C++26 Roblox-style platform with a REST backend and an OpenGL desktop client.
 
 ## Features
 
@@ -34,7 +34,7 @@ A C++20 Roblox-style platform with a REST backend and an OpenGL desktop client.
 
 ### Backend
 
-Requires CMake, a C++20 compiler, SQLite3, OpenSSL, cpp-httplib, and nlohmann-json.
+Requires CMake 3.30 or newer, a C++26-compatible compiler, SQLite3, OpenSSL, cpp-httplib, and nlohmann-json.
 
 ```bash
 cmake -S server -B build/server -DCMAKE_BUILD_TYPE=Release
