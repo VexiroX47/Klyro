@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -1701,7 +1702,7 @@ static int RunApp()
                                      1, 4);
         const float cardWidth = (contentWidth - cardGap * (cardColumns - 1)) / cardColumns;
         const float cardStartX = sidebarWidth + contentMargin;
-        const float cardStartY = 180.0f;
+        const float cardStartY = 300.0f;
         const float studioToolbarX = cardStartX + 16.0f;
         const float studioToolbarY = 145.0f;
         const float studioToolbarGap = 8.0f;
@@ -1822,8 +1823,8 @@ static int RunApp()
             }
 
             const char* sidebarLabels[] = {
-                "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY",
-                "GROUPS", "STUDIO"
+                "Home", "Profile", "Messages", "Friends", "Avatar", "Inventory",
+                "Groups", "Studio"
             };
             for (int i = 0; i < 8; ++i)
             {
@@ -3111,7 +3112,7 @@ static int RunApp()
                 if (chatOpen)
                 {
                     const float inputY = chatY + chatBoxH + 4.0f * ui;
-                    hud.Rect(chatX, inputY, chatW, chatInputH, glm::vec3(0.12f, 0.14f, 0.18f), 0.9f);
+                    hud.Rect(chatX, inputY, chatW, chatInputH, glm::vec3(0.066f, 0.073f, 0.085f), 0.9f);
                     if (chatInput.empty())
                     {
                         hud.DrawText("TYPE A MESSAGE AND PRESS ENTER", chatX + 10.0f * ui,
@@ -3153,11 +3154,11 @@ static int RunApp()
             const float fieldWidth = panelWidth - 120.0f;
 
             hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
-                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.055f, 0.09f), 1.0f);
-            hud.Rect(panelX, panelY, panelWidth, panelHeight,
-                     glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
+                     static_cast<float>(screenHeight), glm::vec3(0.012f, 0.012f, 0.016f), 1.0f);
+            hud.Panel(panelX, panelY, panelWidth, panelHeight,
+                      glm::vec3(0.027f, 0.031f, 0.039f), 16.0f);
             hud.DrawTextCentered("KLYRO", screenWidth * 0.5f, panelY + 28.0f, 34.0f,
-                                 glm::vec3(0.55f, 0.70f, 1.0f));
+                                 glm::vec3(0.27f, 0.75f, 0.33f));
             hud.DrawTextCentered(signupMode ? "CREATE ACCOUNT" : "SIGN IN",
                                  screenWidth * 0.5f, panelY + 74.0f, 18.0f,
                                  glm::vec3(0.90f));
@@ -3165,30 +3166,30 @@ static int RunApp()
             if (signupMode)
             {
                 hud.Rect(fieldX, panelY + 90.0f, fieldWidth, 40.0f,
-                         activeTextField == 2 ? glm::vec3(0.18f, 0.22f, 0.31f) :
-                                                glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                         activeTextField == 2 ? glm::vec3(0.10f, 0.15f, 0.13f) :
+                                                glm::vec3(0.066f, 0.073f, 0.085f), 1.0f);
                 hud.DrawText(signupDisplayName.empty() ? "DISPLAY NAME" : signupDisplayName,
                              fieldX + 14.0f, panelY + 101.0f, 16.0f,
                              signupDisplayName.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
             }
 
             hud.Rect(fieldX, panelY + 150.0f, fieldWidth, 40.0f,
-                     activeTextField == 0 ? glm::vec3(0.18f, 0.22f, 0.31f) :
-                                            glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                     activeTextField == 0 ? glm::vec3(0.10f, 0.15f, 0.13f) :
+                                            glm::vec3(0.066f, 0.073f, 0.085f), 1.0f);
             hud.DrawText(loginUsername.empty() ? "USERNAME" : loginUsername,
                          fieldX + 14.0f, panelY + 161.0f, 16.0f,
                          loginUsername.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
 
             hud.Rect(fieldX, panelY + 210.0f, fieldWidth, 40.0f,
-                     activeTextField == 1 ? glm::vec3(0.18f, 0.22f, 0.31f) :
-                                            glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                     activeTextField == 1 ? glm::vec3(0.10f, 0.15f, 0.13f) :
+                                            glm::vec3(0.066f, 0.073f, 0.085f), 1.0f);
             std::string passwordText(loginPassword.size(), '*');
             hud.DrawText(loginPassword.empty() ? "PASSWORD" : passwordText,
                          fieldX + 14.0f, panelY + 221.0f, 16.0f,
                          loginPassword.empty() ? glm::vec3(0.55f) : glm::vec3(1.0f));
 
             hud.Rect(fieldX, panelY + panelHeight - 92.0f, fieldWidth, 40.0f,
-                     glm::vec3(0.24f, 0.42f, 0.82f), 1.0f);
+                     glm::vec3(0.13f, 0.52f, 0.22f), 1.0f);
             hud.DrawTextCentered(signupMode ? "CREATE ACCOUNT" : "SIGN IN",
                                  panelX + panelWidth * 0.5f,
                                  panelY + panelHeight - 81.0f, 16.0f,
@@ -3198,7 +3199,7 @@ static int RunApp()
                 const float statusY = panelY + 264.0f;
                 hud.Rect(fieldX, statusY, fieldWidth, 24.0f,
                          authStatusIsError ? glm::vec3(0.28f, 0.09f, 0.09f) :
-                                             glm::vec3(0.12f, 0.14f, 0.18f), 1.0f);
+                                             glm::vec3(0.066f, 0.073f, 0.085f), 1.0f);
                 hud.DrawTextCentered(authStatus, panelX + panelWidth * 0.5f,
                                      statusY + 5.0f, 12.0f,
                                      authStatusIsError ? glm::vec3(1.0f, 0.55f, 0.50f) :
@@ -3213,38 +3214,40 @@ static int RunApp()
         else
         {
             hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
-                     static_cast<float>(screenHeight), glm::vec3(0.035f, 0.055f, 0.09f), 1.0f);
+                     static_cast<float>(screenHeight), glm::vec3(0.012f, 0.012f, 0.016f), 1.0f);
 
             hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth), topbarHeight,
-                     glm::vec3(0.075f, 0.085f, 0.105f), 1.0f);
+                     glm::vec3(0.027f, 0.031f, 0.039f), 1.0f);
             hud.Rect(0.0f, 0.0f, sidebarWidth, topbarHeight,
-                     glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
+                     glm::vec3(0.016f, 0.018f, 0.024f), 1.0f);
 
-            hud.DrawText("KLYRO", 28.0f, 18.0f, 28.0f,
-                         glm::vec3(0.55f, 0.70f, 1.0f));
+            hud.Rect(sidebarWidth, 0.0f, 1.0f, static_cast<float>(screenHeight), glm::vec3(0.095f, 0.102f, 0.118f));
+            hud.Rect(0.0f, topbarHeight, static_cast<float>(screenWidth), 1.0f, glm::vec3(0.095f, 0.102f, 0.118f));
+            hud.Rect(14.0f, 14.0f, 36.0f, 36.0f, glm::vec3(1.0f), 1.0f, 9.0f);
+            hud.DrawTextCentered("K", 32.0f, 20.0f, 24.0f, glm::vec3(0.0f));
+            hud.DrawText("Klyro", 62.0f, 20.0f, 24.0f, glm::vec3(0.95f));
 
-            hud.DrawText("DISCOVER", 220.0f, 24.0f, 16.0f,
+            hud.DrawText("Discover", 220.0f, 24.0f, 16.0f,
                          glm::vec3(0.95f));
-            hud.DrawText("MARKETPLACE", 340.0f, 24.0f, 16.0f,
+            hud.DrawText("Marketplace", 340.0f, 24.0f, 16.0f,
                          glm::vec3(0.72f));
-            hud.DrawText("CREATE", 500.0f, 24.0f, 16.0f,
+            hud.DrawText("Create", 500.0f, 24.0f, 16.0f,
                          glm::vec3(0.72f));
-            hud.DrawText("STUDIO", 590.0f, 24.0f, 16.0f,
+            hud.DrawText("Studio", 590.0f, 24.0f, 16.0f,
                          activePage == 10 ? glm::vec3(0.95f) : glm::vec3(0.72f));
-            hud.DrawText("GUEST", screenWidth - 150.0f, 24.0f, 16.0f,
-                         glm::vec3(0.95f));
+            const std::string userName = api.CurrentUser().username.empty() ? "Guest" : api.CurrentUser().username;
+            hud.DrawText(userName.substr(0, 14), screenWidth - 170.0f, 24.0f, 16.0f, glm::vec3(0.95f));
+            hud.Rect(screenWidth - 54.0f, 12.0f, 40.0f, 40.0f, glm::vec3(0.04f, 0.62f, 0.62f), 1.0f, 9.0f);
+            hud.DrawTextCentered(std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(userName[0])))),
+                                 screenWidth - 34.0f, 22.0f, 18.0f, glm::vec3(0.0f));
             if (activePage == 0)
-                hud.Rect(220.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+                hud.Rect(220.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.27f, 0.75f, 0.33f));
             else if ((activePage == 5 && marketplaceSelected) || activePage == 8)
-                hud.Rect(340.0f, 54.0f, 130.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+                hud.Rect(340.0f, 54.0f, 130.0f, 3.0f, glm::vec3(0.27f, 0.75f, 0.33f));
             else if (activePage == 9)
-                hud.Rect(500.0f, 54.0f, 70.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
+                hud.Rect(500.0f, 54.0f, 70.0f, 3.0f, glm::vec3(0.27f, 0.75f, 0.33f));
             else if (activePage == 10)
-                hud.Rect(590.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.35f, 0.55f, 1.0f));
-
-            hud.Rect(0.0f, topbarHeight, sidebarWidth,
-                     static_cast<float>(screenHeight) - topbarHeight,
-                     glm::vec3(0.055f, 0.065f, 0.085f), 1.0f);
+                hud.Rect(590.0f, 54.0f, 80.0f, 3.0f, glm::vec3(0.27f, 0.75f, 0.33f));
 
             const char* sidebarLabels[] = {
                 "HOME", "PROFILE", "MESSAGES", "FRIENDS", "AVATAR", "INVENTORY",
@@ -3257,10 +3260,13 @@ static int RunApp()
                                 (i > 0 && i < 7 && activePage == i) ||
                                 (i == 7 && activePage == 10);
                 if (selected)
-                    hud.Rect(12.0f, rowY - 8.0f, sidebarWidth - 24.0f, 38.0f,
-                             glm::vec3(0.12f, 0.18f, 0.31f), 1.0f);
+                {
+                    hud.Rect(8.0f, rowY - 12.0f, sidebarWidth - 16.0f, 44.0f,
+                             glm::vec3(0.066f, 0.073f, 0.085f), 1.0f, 9.0f);
+                    hud.Rect(4.0f, rowY - 6.0f, 4.0f, 32.0f, glm::vec3(0.27f, 0.75f, 0.33f), 1.0f, 2.0f);
+                }
                 hud.DrawText(sidebarLabels[i], 28.0f, rowY, 16.0f,
-                             selected ? glm::vec3(0.82f, 0.90f, 1.0f) : glm::vec3(0.78f));
+                             selected ? glm::vec3(0.96f) : glm::vec3(0.56f));
             }
 
             hud.Rect(12.0f, screenHeight - 58.0f, 66.0f, 38.0f,
@@ -3270,14 +3276,30 @@ static int RunApp()
 
             if (activePage == 0)
             {
-                hud.DrawText("HOME", cardStartX, 92.0f, 18.0f,
+                hud.DrawText("Overview", cardStartX, 82.0f, 24.0f,
                              glm::vec3(0.90f));
                 if (!pageStatus.empty())
-                    hud.DrawText(pageStatus, cardStartX, 112.0f, 12.0f,
+                    hud.DrawText(pageStatus, cardStartX + 120.0f, 88.0f, 12.0f,
                                  pageStatusIsError ? glm::vec3(1.0f, 0.48f, 0.42f) :
                                                      glm::vec3(0.50f, 0.85f, 0.60f));
-                hud.DrawText("RECOMMENDED FOR YOU", cardStartX, 132.0f, 26.0f,
-                             glm::vec3(1.0f));
+                long long playing = 0, visits = 0, mine = 0;
+                for (const auto& game : api.Games())
+                {
+                    playing += game.playing;
+                    visits += game.visits;
+                    if (game.ownerId == api.CurrentUser().id) ++mine;
+                }
+                const char* statNames[] = { "Games", "Playing now", "Total visits", "Your games" };
+                const long long statValues[] = { static_cast<long long>(api.Games().size()), playing, visits, mine };
+                const float statWidth = (contentWidth - cardGap * 3.0f) / 4.0f;
+                for (int i = 0; i < 4; ++i)
+                {
+                    const float statX = cardStartX + i * (statWidth + cardGap);
+                    hud.Panel(statX, 124.0f, statWidth, 110.0f, glm::vec3(0.027f, 0.031f, 0.039f));
+                    hud.DrawText(statNames[i], statX + 18.0f, 142.0f, 16.0f, glm::vec3(0.56f));
+                    hud.DrawText(std::to_string(statValues[i]), statX + 18.0f, 182.0f, 34.0f, glm::vec3(0.96f));
+                }
+                hud.DrawText("Recommended for you", cardStartX, 260.0f, 22.0f, glm::vec3(0.96f));
 
                 if (api.Games().empty() && !gameCatalogError.empty())
                 {
@@ -3302,17 +3324,15 @@ static int RunApp()
                                    mousePosition.y >= cardY &&
                                    mousePosition.y <= cardY + cardHeight;
 
-                    hud.Rect(cardX, cardY, cardWidth, cardHeight,
-                             glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
-                    hud.Rect(cardX, cardY, cardWidth, cardHeight * 0.58f,
-                             hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f);
-                    hud.Rect(cardX + 12.0f, cardY + cardHeight - 62.0f, cardWidth - 24.0f, 50.0f,
-                             glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                    hud.Panel(cardX, cardY, cardWidth, cardHeight,
+                              hovered ? glm::vec3(0.066f, 0.073f, 0.085f) : glm::vec3(0.027f, 0.031f, 0.039f));
+                    hud.Rect(cardX + 12.0f, cardY + 12.0f, cardWidth - 24.0f, cardHeight * 0.52f,
+                             hovered ? gameColors[i] * 1.12f : gameColors[i], 1.0f, 8.0f);
                     hud.DrawText(api.Games()[i].name.c_str(), cardX + 20.0f,
                                  cardY + cardHeight - 48.0f,
                                  16.0f, glm::vec3(0.95f));
                     hud.DrawText("PLAY", cardX + 20.0f, cardY + cardHeight - 25.0f,
-                                 12.0f, hovered ? glm::vec3(0.55f, 0.75f, 1.0f) :
+                                 12.0f, hovered ? glm::vec3(0.27f, 0.75f, 0.33f) :
                                                   glm::vec3(0.65f));
                 }
             }
@@ -3340,17 +3360,17 @@ static int RunApp()
                     : activePage == 9 ? 340.0f
                     : featurePage ? std::max(230.0f, static_cast<float>(screenHeight) - 206.0f)
                                   : 230.0f;
-                hud.Rect(cardStartX, 132.0f, contentWidth, pageCardHeight,
-                         glm::vec3(0.13f, 0.15f, 0.19f), 1.0f);
+                hud.Panel(cardStartX, 132.0f, contentWidth, pageCardHeight,
+                          glm::vec3(0.027f, 0.031f, 0.039f));
                 if (activePage == 1)
                 {
                     const KlyroUser& user = api.CurrentUser();
                     hud.DrawText("USERNAME", cardStartX + 30.0f, 170.0f, 14.0f,
-                                 glm::vec3(0.55f, 0.70f, 1.0f));
+                                 glm::vec3(0.27f, 0.75f, 0.33f));
                     hud.DrawText(user.username.empty() ? "GUEST" : user.username,
                                  cardStartX + 30.0f, 195.0f, 22.0f, glm::vec3(1.0f));
                     hud.DrawText("DISPLAY NAME", cardStartX + 30.0f, 235.0f, 14.0f,
-                                 glm::vec3(0.55f, 0.70f, 1.0f));
+                                 glm::vec3(0.27f, 0.75f, 0.33f));
                     hud.DrawText(user.displayName.empty() ? "GUEST" : user.displayName,
                                  cardStartX + 30.0f, 260.0f, 22.0f, glm::vec3(1.0f));
                     hud.DrawText("ACTIVE ACCOUNT ACTIONS", cardStartX + 30.0f, 294.0f, 14.0f,
@@ -3401,13 +3421,13 @@ static int RunApp()
                 }
                 else if (featurePage)
                 {
-                    const glm::vec3 accent(0.42f, 0.61f, 1.0f);
+                    const glm::vec3 accent(0.27f, 0.75f, 0.33f);
                     const glm::vec3 buttonColor(0.20f, 0.28f, 0.42f);
                     auto drawButton = [&](const std::string& label, float x, float y,
                                           float width, float height, bool selected)
                     {
                         hud.Rect(x, y, width, height,
-                                 selected ? accent * 0.55f : buttonColor, 1.0f);
+                                 selected ? accent * 0.55f : buttonColor, 1.0f, 8.0f);
                         hud.DrawTextCentered(label, x + width * 0.5f, y + height * 0.3f,
                                              13.0f, glm::vec3(1.0f));
                     };
@@ -3416,8 +3436,8 @@ static int RunApp()
                                          bool focused)
                     {
                         hud.Rect(x, y, width, height,
-                                 focused ? glm::vec3(0.20f, 0.25f, 0.34f) :
-                                           glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                                 focused ? glm::vec3(0.10f, 0.15f, 0.13f) :
+                                           glm::vec3(0.066f, 0.073f, 0.085f), 1.0f, 8.0f);
                         hud.DrawText(value.empty() ? hint : value, x + 10.0f,
                                      y + (height - 14.0f) * 0.5f, 14.0f,
                                      value.empty() ? glm::vec3(0.48f) : glm::vec3(1.0f));
@@ -3708,11 +3728,11 @@ static int RunApp()
                 {
                     const float formX = cardStartX + 24.0f;
                     const float formWidth = contentWidth - 48.0f;
-                    const glm::vec3 accent(0.42f, 0.61f, 1.0f);
+                    const glm::vec3 accent(0.27f, 0.75f, 0.33f);
                     auto drawTab = [&](const std::string& label, float x, bool selected)
                     {
                         hud.Rect(x, 146.0f, 142.0f, 36.0f,
-                                 selected ? accent * 0.55f : glm::vec3(0.20f, 0.28f, 0.42f),
+                                 selected ? accent * 0.55f : glm::vec3(0.095f, 0.102f, 0.118f),
                                  1.0f);
                         hud.DrawTextCentered(label, x + 71.0f, 157.0f, 13.0f,
                                              glm::vec3(1.0f));
@@ -3728,7 +3748,7 @@ static int RunApp()
                             mousePosition.y >= y && mousePosition.y <= y + height;
                         const glm::vec3 normal = destructive
                             ? glm::vec3(0.48f, 0.17f, 0.18f)
-                            : glm::vec3(0.20f, 0.28f, 0.42f);
+                            : glm::vec3(0.095f, 0.102f, 0.118f);
                         hud.Rect(x, y, width, height,
                                  hovered ? normal * 1.2f : normal, 1.0f);
                         hud.DrawTextCentered(label, x + width * 0.5f,
@@ -3740,8 +3760,8 @@ static int RunApp()
                                              float y, float height, bool focused)
                     {
                         hud.Rect(formX, y, formWidth, height,
-                                 focused ? glm::vec3(0.20f, 0.25f, 0.34f) :
-                                           glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                                 focused ? glm::vec3(0.10f, 0.15f, 0.13f) :
+                                           glm::vec3(0.066f, 0.073f, 0.085f), 1.0f);
                         std::string display = value.empty() ? hint : value;
                         if (display.size() > 84)
                             display = display.substr(0, 81) + "...";
@@ -3850,8 +3870,8 @@ static int RunApp()
                     const float nameWidth = contentWidth - 156.0f;
                     hud.Rect(nameX, 84.0f, nameWidth, 30.0f,
                              pageTextField == 6
-                                 ? glm::vec3(0.20f, 0.25f, 0.34f)
-                                 : glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                                 ? glm::vec3(0.10f, 0.15f, 0.13f)
+                                 : glm::vec3(0.066f, 0.073f, 0.085f), 1.0f);
                     hud.DrawText(
                         studioProject.name.empty() ? "PROJECT NAME" : studioProject.name,
                         nameX + 10.0f, 92.0f, 14.0f,
@@ -3968,7 +3988,7 @@ static int RunApp()
 
                     hud.Rect(studioRightX, studioViewportY,
                              studioRightWidth, 100.0f,
-                             glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                             glm::vec3(0.066f, 0.073f, 0.085f), 1.0f);
                     hud.DrawText("EXPLORER", studioRightX + 8.0f,
                                  studioViewportY + 8.0f, 12.0f, accent);
                     if (studioProject.parts.empty())
@@ -4002,7 +4022,7 @@ static int RunApp()
                     }
 
                     hud.Rect(studioRightX, 300.0f, studioRightWidth, 190.0f,
-                             glm::vec3(0.09f, 0.11f, 0.15f), 1.0f);
+                             glm::vec3(0.066f, 0.073f, 0.085f), 1.0f);
                     hud.DrawText("PROPERTIES", studioRightX + 8.0f,
                                  306.0f, 12.0f, accent);
                     if (studioSelectedPart >= 0 &&
