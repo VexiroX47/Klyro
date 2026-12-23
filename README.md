@@ -27,7 +27,7 @@ A C++26 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Windows builds launch directly into the GUI without a command prompt window
 - Windows artifacts include a portable folder and a native, self-contained `Klyro-Setup.exe` installer
 - Installed Windows clients check GitHub Releases at startup and show a branded progress window while downloading updates
-- Pushes and pull requests build the Windows client; merged pull requests to the configured release branch can publish semantic Windows releases
+- Pull requests build the Windows client; semantic releases reuse that build workflow to produce Windows release assets without a duplicate push-triggered build
 - CMake builds for the backend and Windows client
 
 ## Build

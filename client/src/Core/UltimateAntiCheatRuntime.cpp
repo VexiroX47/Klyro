@@ -81,11 +81,8 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
             L"Klyro-Setup.exe",
             L"KlyroInstaller.exe"
         };
-#if defined(NDEBUG)
-        const bool enableAntiDebugging = true;
-#else
+        // UAC's hardware-debugger scan repeatedly suspends the other process threads.
         const bool enableAntiDebugging = false;
-#endif
         m_settings = std::make_unique<Settings>(
             "", 0, false, false, false, false, enableAntiDebugging,
             true, true, false, false, false, L"", std::move(allowedParents),

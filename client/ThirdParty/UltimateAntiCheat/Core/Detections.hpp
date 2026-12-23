@@ -1,7 +1,6 @@
 //By AlSch092 @github
 #pragma once
 #include "../Network/NetClient.hpp" //Net Comms
-#include "../AntiTamper/Integrity.hpp" //Code Integrity
 #include "../Environment/Services.hpp" //`Services` class
 #include "../Common/EvidenceLocker.hpp" //evidence locker/flags manager
 #include "../Obscure/ntldr.hpp" //dll notification structures
@@ -48,8 +47,6 @@ public:
 	std::weak_ptr<NetClient> GetNetClient() { return this->netClient; }
 
 	Services* GetServiceManager() const { return this->_Services.get(); }
-
-	std::shared_ptr<Integrity> GetIntegrityChecker() const { return this->integrityChecker; }
 
 	bool IsUserCheater() const  { return (this->EvidenceManager->GetFlagListSize() > 0); }
 
@@ -111,7 +108,6 @@ private:
 
 	std::unique_ptr<Services> _Services = nullptr;
 
-	std::shared_ptr<Integrity> integrityChecker = nullptr;
 	std::shared_ptr<NetClient> netClient; //send any detections to the server
 
 	Thread* MonitorThread = nullptr; //these should ideally be unique_ptrs which end the thread when the pointers go out of scope, will try to make these changes soon
