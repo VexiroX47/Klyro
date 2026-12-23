@@ -305,12 +305,22 @@ static int RunApp()
     glm::vec3 combatSpawnPosition{0.0f, 0.0f, 9.0f};
     float hazardDamageCooldown = 0.0f;
     const char* configuredApiUrl = std::getenv("KLYRO_API_URL");
-    const std::string apiUrl = configuredApiUrl
-        ? configuredApiUrl
-        : "https://klyro.lineddots.workers.dev";
-    ApiClient api(apiUrl, apiUrl.rfind("https://", 0) == 0 ? 443 : 8080);
+    std::string apiUrl;
+    std::string apiConfigurationError;
+    if (configuredApiUrl && *configuredApiUrl)
+    {
+        apiUrl = configuredApiUrl;
+    }
+    else
+    {
+        ApiClient::FetchServerUrlFromGitHub(apiUrl, apiConfigurationError);
+    }
+    ApiClient api(apiUrl, apiUrl.rfind("https://", 0) == 0 ? 443 : 8080,
+                  apiConfigurationError);
     klyro::UltimateAntiCheatRuntime antiCheat(api);
-    ApiResult startupResult = api.FetchGames();
+    ApiResult startupResult = apiConfigurationError.empty()
+        ? api.FetchGames()
+        : ApiResult{false, 0, apiConfigurationError, nlohmann::json::object()};
     std::string gameCatalogError = startupResult.ok ? "" : startupResult.message;
     std::string loginUsername;
     std::string loginPassword;
@@ -324,43 +334,46 @@ static int RunApp()
 #ifdef _WIN32
     std::string savedToken;
     std::string sessionStoreError;
-    const AuthSessionLoadStatus sessionLoad =
-        LoadAuthSessionToken(apiUrl, savedToken, sessionStoreError);
-    if (sessionLoad == AuthSessionLoadStatus::Loaded)
+    if (apiConfigurationError.empty())
     {
-        api.SetSessionToken(std::move(savedToken));
-        const ApiResult sessionResult = api.FetchMe();
-        if (sessionResult.ok)
+        const AuthSessionLoadStatus sessionLoad =
+            LoadAuthSessionToken(apiUrl, savedToken, sessionStoreError);
+        if (sessionLoad == AuthSessionLoadStatus::Loaded)
         {
-            authScreen = false;
-            authStatus.clear();
+            api.SetSessionToken(std::move(savedToken));
+            const ApiResult sessionResult = api.FetchMe();
+            if (sessionResult.ok)
+            {
+                authScreen = false;
+                authStatus.clear();
+                authStatusIsError = false;
+            }
+            else if (sessionResult.status == 401)
+            {
+                api.ClearSession();
+                std::string deleteError;
+                if (!DeleteAuthSessionToken(deleteError))
+                    std::cerr << deleteError << "\n";
+                authStatus = "Your saved sign-in expired; please sign in again";
+                authStatusIsError = false;
+            }
+            else
+            {
+                authStatus = sessionResult.message;
+                authStatusIsError = true;
+            }
+        }
+        else if (sessionLoad == AuthSessionLoadStatus::EndpointMismatch)
+        {
+            authStatus = "Your saved sign-in belongs to a different API";
             authStatusIsError = false;
         }
-        else if (sessionResult.status == 401)
+        else if (sessionLoad == AuthSessionLoadStatus::Error)
         {
-            api.ClearSession();
-            std::string deleteError;
-            if (!DeleteAuthSessionToken(deleteError))
-                std::cerr << deleteError << "\n";
-            authStatus = "Your saved sign-in expired; please sign in again";
-            authStatusIsError = false;
-        }
-        else
-        {
-            authStatus = sessionResult.message;
+            authStatus = "Could not load your saved sign-in";
             authStatusIsError = true;
+            std::cerr << sessionStoreError << "\n";
         }
-    }
-    else if (sessionLoad == AuthSessionLoadStatus::EndpointMismatch)
-    {
-        authStatus = "Your saved sign-in belongs to a different API";
-        authStatusIsError = false;
-    }
-    else if (sessionLoad == AuthSessionLoadStatus::Error)
-    {
-        authStatus = "Could not load your saved sign-in";
-        authStatusIsError = true;
-        std::cerr << sessionStoreError << "\n";
     }
 #endif
     auto saveAuthSession = [&]()
@@ -1301,6 +1314,12 @@ static int RunApp()
         bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
         bool mousePressed = mouseDown && !mouseWasDown;
         mouseWasDown = mouseDown;
+        if (window.HandleChromeInput(mousePosition.x, mousePosition.y, mousePressed,
+                                     mouseDown, screenWidth, screenHeight))
+        {
+            mousePressed = false;
+            mouseDown = false;
+        }
         if (gameLaunchPending)
             mousePressed = false;
         // --- Full-screen Studio: replaces the old Studio page ---
@@ -5370,6 +5389,61 @@ static int RunApp()
                                  rightButtonX + buttonWidth * 0.5f,
                                  buttonY + 12.0f, 13.0f, glm::vec3(1.0f));
         }
+#endif
+
+#ifdef _WIN32
+        const float chromeScale = static_cast<float>(screenHeight) / 720.0f;
+        const float chromeHeight = 38.0f * chromeScale;
+        const float chromeButtonWidth = 46.0f * chromeScale;
+        const float chromeWidth = static_cast<float>(screenWidth);
+        const glm::vec3 chromeBackground(0.055f, 0.065f, 0.085f);
+        const glm::vec3 chromeText(0.88f, 0.91f, 0.96f);
+        hud.Rect(0.0f, 0.0f, chromeWidth, chromeHeight, chromeBackground);
+        hud.Rect(14.0f * chromeScale, 10.0f * chromeScale,
+                 18.0f * chromeScale, 18.0f * chromeScale,
+                 glm::vec3(0.22f, 0.48f, 0.92f), 1.0f, 4.0f * chromeScale);
+        hud.DrawTextCentered("K", 23.0f * chromeScale, 13.0f * chromeScale,
+                             11.0f * chromeScale, glm::vec3(1.0f));
+        hud.DrawText("KLYRO", 42.0f * chromeScale, 12.0f * chromeScale,
+                     14.0f * chromeScale, chromeText);
+
+        const float minimizeX = chromeWidth - chromeButtonWidth * 3.0f;
+        const float maximizeX = chromeWidth - chromeButtonWidth * 2.0f;
+        const float closeX = chromeWidth - chromeButtonWidth;
+        const bool maximizeHovered = mousePosition.x >= maximizeX &&
+                                     mousePosition.x < closeX &&
+                                     mousePosition.y < chromeHeight;
+        const bool closeHovered = mousePosition.x >= closeX &&
+                                  mousePosition.x < chromeWidth &&
+                                  mousePosition.y < chromeHeight;
+        if (mousePosition.x >= minimizeX && mousePosition.x < maximizeX &&
+            mousePosition.y < chromeHeight)
+            hud.Rect(minimizeX, 0.0f, chromeButtonWidth, chromeHeight,
+                     glm::vec3(0.15f, 0.17f, 0.21f));
+        if (maximizeHovered)
+            hud.Rect(maximizeX, 0.0f, chromeButtonWidth, chromeHeight,
+                     glm::vec3(0.15f, 0.17f, 0.21f));
+        if (closeHovered)
+            hud.Rect(closeX, 0.0f, chromeButtonWidth, chromeHeight,
+                     glm::vec3(0.78f, 0.20f, 0.23f));
+        const float controlCenterY = chromeHeight * 0.5f;
+        hud.DrawLine(glm::vec2(minimizeX + 17.0f * chromeScale, controlCenterY),
+                     glm::vec2(minimizeX + 29.0f * chromeScale, controlCenterY),
+                     1.5f * chromeScale, chromeText);
+        hud.Rect(maximizeX + 18.0f * chromeScale, controlCenterY - 6.0f * chromeScale,
+                 12.0f * chromeScale, 12.0f * chromeScale, chromeText, 1.0f);
+        hud.Rect(maximizeX + 20.0f * chromeScale, controlCenterY - 4.0f * chromeScale,
+                 8.0f * chromeScale, 8.0f * chromeScale, chromeBackground, 1.0f);
+        hud.DrawLine(glm::vec2(closeX + 18.0f * chromeScale,
+                               controlCenterY - 6.0f * chromeScale),
+                     glm::vec2(closeX + 28.0f * chromeScale,
+                               controlCenterY + 6.0f * chromeScale),
+                     1.5f * chromeScale, chromeText);
+        hud.DrawLine(glm::vec2(closeX + 28.0f * chromeScale,
+                               controlCenterY - 6.0f * chromeScale),
+                     glm::vec2(closeX + 18.0f * chromeScale,
+                               controlCenterY + 6.0f * chromeScale),
+                     1.5f * chromeScale, chromeText);
 #endif
 
         hud.End();

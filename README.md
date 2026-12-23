@@ -14,7 +14,7 @@ A C++26 Roblox-style platform with a REST backend and an OpenGL desktop client.
 - Direct/group chat messages
 - Moderation reports and admin resolution
 - Admin-reviewed anti-cheat event reports with auditable warnings, chat/game restrictions, and bans
-- Worker-compatible local C++ and Cloudflare Worker REST APIs
+- C++20 REST API with a Linux Docker deployment and SQLite persistence
 - SQLite persistence
 - OpenGL 3D desktop client with first-person controls
 - Integrated Studio editor for scene parts, transforms, local/cloud projects, and play-testing
@@ -34,22 +34,38 @@ A C++26 Roblox-style platform with a REST backend and an OpenGL desktop client.
 
 ### Backend
 
-Requires CMake 3.30 or newer, a C++26-compatible compiler, SQLite3, OpenSSL, cpp-httplib, and nlohmann-json. With MSVC, CMake selects `/std:c++latest` because MSVC exposes C++26 support through its latest-standard mode.
+The backend is a C++20 service using SQLite, OpenSSL, cpp-httplib, and nlohmann-json.
+The Docker image applies the SQL migrations on startup and stores the database and
+uploaded assets under `/data`.
+
+```bash
+docker compose -f server/compose.yaml up --build -d
+curl http://127.0.0.1:8080/health
+```
+
+For a direct CMake build, install CMake, a C++20 compiler, SQLite3, OpenSSL,
+cpp-httplib, and nlohmann-json, then run:
 
 ```bash
 cmake -S server -B build/server -DCMAKE_BUILD_TYPE=Release
-cmake --build build/server -j
+cmake --build build/server --parallel
 ./build/server/klyro-backend --host 0.0.0.0 --port 8080 \
-  --database data/klyro.sqlite --asset-directory data/assets
+  --database data/klyro.sqlite --migrations server/migrations \
+  --asset-directory data/assets
 ```
 
-For device-ID reports, configure `DEVICE_ID_HMAC_SECRET` with a private random
-value of 32-4096 characters. The client sends identifiers only over HTTPS, so
-local testing of this feature requires running the backend with TLS.
+In production, terminate TLS at a reverse proxy and set `PUBLIC_BASE_URL` to
+the public HTTPS origin. Set `DEVICE_ID_HMAC_SECRET` to a private random value
+of 32-4096 characters for opt-in device reports. Do not expose the container's
+plain HTTP port directly to the public internet.
 
 ### Windows client
 
-The client uses the deployed API at `https://klyro.lineddots.workers.dev` by default. To use a local backend during development, set `KLYRO_API_URL` before launching:
+The client fetches its API origin from [`server-url.txt`](server-url.txt) over
+HTTPS from the repository's `main` branch at startup. The committed value is a
+temporary local-development placeholder; replace it with the deployed HTTPS
+origin before distributing clients. For local development, set `KLYRO_API_URL`
+to override the GitHub-hosted value:
 
 ```powershell
 $env:KLYRO_API_URL="http://127.0.0.1:8080"
@@ -233,14 +249,10 @@ reversed; detection monitoring also remains active until exit. The upstream TLS
 callback's thread-start patch remains disabled because it runs before game launch and
 relies on an undocumented Windows stack offset.
 
-From `server/worker`, apply the Cloudflare Worker migration with `npm run d1:migrate`
-before deploying the new room endpoints. The local C++ backend creates its room-presence
-table automatically.
-
-The local C++ backend and Cloudflare Worker expose the same API routes and JSON contracts.
-Their session table and new password hashes are compatible; the local backend migrates its
-older session table on startup. Local asset uploads are stored under `data/assets` by
-default; configure `--asset-directory` and `--asset-base-url` when deploying elsewhere.
+The C++ server preserves the existing API contracts, including the shared
+`join`, `sync`, and `leave` game-room endpoints used for multiplayer presence.
+It runs the ordered SQL migrations in `server/migrations` before accepting
+requests. Uploaded files live in the persistent `/data/assets` directory.
 
 UltimateAntiCheat by AlSch092 is included under AGPL-3.0 at the pinned revision documented
 in [its integration notes](client/ThirdParty/UltimateAntiCheat/KLYRO_INTEGRATION.md).
@@ -333,57 +345,24 @@ The client **Settings** page stores camera sensitivity, field of view,
 shift-lock preference, and movement/jump/sprint key bindings in the user's
 settings directory. These controls are local to the client.
 
-## Cloudflare Workers deployment
+## Linux Docker deployment
 
-The primary deployment is now Cloudflare Workers with D1 SQLite and R2 object storage.
+The Docker Compose service builds the native C++ API, applies migrations at
+startup, and persists the SQLite database and uploaded files in a named volume.
+Configure a reverse proxy for HTTPS, then set `PUBLIC_BASE_URL` and update
+`server-url.txt` with the same public origin. The URL file is public repository
+configuration, not a secret; protect changes to the default branch because
+clients trust that file when selecting where to send API requests.
 
-In Cloudflare, deploy this as a **Worker**, not as a Pages static-site project. For Workers Builds, set the build root directory to `server/worker`, leave the build command empty, and use `npm run deploy` as the deploy command. This ensures Wrangler discovers `wrangler.toml` and the Worker entry point.
+When moving an existing Cloudflare D1 database, export it before removing the
+old deployment, import the export into the persistent SQLite volume before its
+first start, and verify the imported users and games. The startup migrations
+handle the current schema. Existing R2 asset objects are not copied into the
+container; keep their URLs available or migrate those files separately.
 
-If the build runs from the repository root instead, use this deploy command:
-
-```bash
-npx wrangler deploy --config server/worker/wrangler.toml
-```
-
-1. Install dependencies and authenticate (from `server/worker`):
-
-```bash
-cd server/worker
-npm install
-npx wrangler login
-```
-
-2. Create the Cloudflare resources and configure a private HMAC key:
-
-```bash
-npx wrangler d1 create klyro-db
-npx wrangler r2 bucket create klyro-assets
-npx wrangler secret put DEVICE_ID_HMAC_SECRET
-```
-
-Set the generated D1 `database_id` in `wrangler.toml` (replace `REPLACE_WITH_D1_DATABASE_ID`). Configure `ASSET_BASE_URL` to the public hostname used for the R2 bucket; `assets.example.com` is only a placeholder.
-When prompted, enter a random secret between 32 and 4096 characters. Never put this value in
-`wrangler.toml` or source control. Configure the same secret in the local backend's
-`DEVICE_ID_HMAC_SECRET` environment variable when testing identifier reports locally.
-
-3. Apply the database migration and deploy:
-
-```bash
-npx wrangler d1 migrations apply klyro-db --remote
-npm run deploy
-```
-
-Apply pending migrations to existing databases before deploying releases that add migrations.
-Studio project storage is introduced by migration `0006_game_projects.sql`; apply
-it to the remote D1 database before deploying a Worker that serves Studio projects.
-The local C++ backend creates its project table automatically on startup.
-
-The desktop client defaults to the deployed Worker. Set `KLYRO_API_URL` before launch to override the API endpoint:
-
-```powershell
-$env:KLYRO_API_URL="https://klyro.lineddots.workers.dev"
-.\klyro-client.exe
-```
+For optional device identifier reports, provide `DEVICE_ID_HMAC_SECRET` in the
+deployment environment (never commit it). The client only submits those reports
+when explicitly opted in and the API URL uses HTTPS.
 
 ## Contributing and Community
 

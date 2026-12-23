@@ -1,0 +1,40 @@
+FROM debian:trixie-slim AS build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential cmake libcpp-httplib-dev libssl-dev libsqlite3-dev \
+        nlohmann-json3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY server/CMakeLists.txt /src/CMakeLists.txt
+COPY server/src/ /src/src/
+COPY server/migrations/ /src/migrations/
+RUN cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build /build --parallel
+
+FROM debian:trixie-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl libcpp-httplib0.18 libsqlite3-0 libssl3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home klyro \
+    && mkdir -p /app/migrations /data/assets \
+    && chown -R klyro:klyro /data
+
+COPY --from=build /build/klyro-backend /app/klyro-backend
+COPY server/migrations/ /app/migrations/
+
+USER klyro
+WORKDIR /app
+ENV KLYRO_HOST=0.0.0.0 \
+    KLYRO_PORT=8080 \
+    KLYRO_DATABASE=/data/klyro.sqlite \
+    KLYRO_MIGRATIONS=/app/migrations \
+    KLYRO_ASSETS=/data/assets
+EXPOSE 8080
+VOLUME ["/data"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD curl --fail --silent http://127.0.0.1:8080/health || exit 1
+ENTRYPOINT ["/app/klyro-backend"]

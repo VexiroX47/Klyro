@@ -16,6 +16,8 @@ public:
     void Close();
     void SwapBuffers();
     void PollEvents();
+    bool HandleChromeInput(float x, float y, bool pressed, bool down,
+                           int width, int height);
 
     bool IsKeyDown(int key) const;
     bool IsMouseButtonDown(int button) const;
@@ -38,4 +40,7 @@ private:
     bool m_FirstMouse = true;
     float m_ScrollDelta = 0.0f;
     std::string m_TypedText;
+#ifdef _WIN32
+    unsigned long long m_LastChromeClick = 0;
+#endif
 };
