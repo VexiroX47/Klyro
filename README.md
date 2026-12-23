@@ -43,8 +43,8 @@ docker compose -f server/compose.yaml up --build -d
 curl http://127.0.0.1:8080/health
 ```
 
-For a direct CMake build, install CMake, a C++20 compiler, SQLite3, OpenSSL,
-cpp-httplib, and nlohmann-json, then run:
+For a direct CMake build, install CMake, a C++20 compiler, pkg-config, SQLite3,
+OpenSSL, cpp-httplib, and nlohmann-json, then run:
 
 ```bash
 cmake -S server -B build/server -DCMAKE_BUILD_TYPE=Release

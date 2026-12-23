@@ -2,8 +2,8 @@ FROM debian:trixie-slim AS build
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential cmake libcpp-httplib-dev libssl-dev libsqlite3-dev \
-        nlohmann-json3-dev \
+        build-essential cmake pkg-config libcpp-httplib-dev libssl-dev \
+        libsqlite3-dev nlohmann-json3-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
