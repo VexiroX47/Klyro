@@ -39,7 +39,8 @@ The Docker image applies the SQL migrations on startup and stores the database a
 uploaded assets under `/data`.
 
 ```bash
-docker compose -f server/compose.yaml up --build -d
+docker compose -f server/compose.yaml pull
+docker compose -f server/compose.yaml up -d
 curl http://127.0.0.1:8080/health
 ```
 
@@ -346,14 +347,14 @@ settings directory. These controls are local to the client.
 
 ## Linux Docker deployment
 
-The Docker Compose service builds the native C++ API and landing page, applies
-migrations at startup, and persists the database and uploaded files in a named
-volume. The Railway deployment serves the site at
+The Docker Compose service runs the published native C++ API image and landing
+page, applies migrations at startup, and persists the database and uploaded
+assets in a named volume. The Railway deployment serves the site at
 <https://klyro-production-10d25636.up.railway.app>; its homepage lists public
 games through the same-origin API. The service listens on Railway's injected
-`PORT` (and falls back to 8080 locally). Keep `PUBLIC_BASE_URL` set to the
-Railway HTTPS origin. The public `server-url.txt` selects the API trusted by
-desktop clients, so protect changes to the default branch.
+`PORT` (and falls back to 8080 locally). Set `PUBLIC_BASE_URL` to the Railway
+HTTPS origin. The public `server-url.txt` selects the API trusted by desktop
+clients, so protect changes to the default branch.
 
 After a successful push to `main`, the C++ backend workflow publishes the image
 to GitHub Container Registry as
@@ -364,8 +365,39 @@ to GitHub Container Registry as
 docker pull ghcr.io/klyrox101010/klyro-backend:latest
 ```
 
-GitHub may create the package as private on first publish. Change the package's
-visibility in its GitHub Packages settings if it should be publicly pullable.
+The Compose service uses this published image. Make the `klyro-backend` package
+public in GitHub Packages so the server and its updater can pull it without
+registry credentials.
+
+### Automatic updates on Linux
+
+The provided systemd timer checks GHCR every five minutes and updates only the
+API service when a new `latest` image is available. The Docker daemon and Compose
+plugin must be installed. Clone the repository to `/opt/klyro`, configure the
+Compose environment in `/opt/klyro/server/.env`, then install and enable the
+timer:
+
+```bash
+sudo git clone https://github.com/klyroX101010/Klyro.git /opt/klyro
+sudo install -m 0644 /opt/klyro/server/systemd/klyro-update.service /etc/systemd/system/
+sudo install -m 0644 /opt/klyro/server/systemd/klyro-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now klyro-update.timer
+sudo systemctl start klyro-update.service
+systemctl list-timers klyro-update.timer
+```
+
+For example, `/opt/klyro/server/.env` can contain:
+
+```dotenv
+PUBLIC_BASE_URL=https://api.example.com
+DEVICE_ID_HMAC_SECRET=replace-with-a-private-random-secret
+KLYRO_PORT=8080
+```
+
+Keep `.env` private (`chmod 600`). The timer pulls the image and runs Compose
+with `--no-build`; persistent database and uploaded assets remain in the named
+volume. Check update logs with `journalctl -u klyro-update.service`.
 
 When moving an existing Cloudflare D1 database, export it before removing the
 old deployment, import the export into the persistent SQLite volume before its

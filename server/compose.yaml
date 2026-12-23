@@ -1,8 +1,6 @@
 services:
   api:
-    build:
-      context: ..
-      dockerfile: server/Dockerfile
+    image: ghcr.io/klyrox101010/klyro-backend:latest
     restart: unless-stopped
     environment:
       KLYRO_HOST: 0.0.0.0
