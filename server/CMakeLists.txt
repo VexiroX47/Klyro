@@ -45,6 +45,7 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/multiplayer_smoke.py"
                 "$<TARGET_FILE:klyro-backend>"
                 "${CMAKE_CURRENT_SOURCE_DIR}/migrations"
+                "${CMAKE_CURRENT_SOURCE_DIR}/web"
         )
     endif()
 endif()

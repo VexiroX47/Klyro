@@ -28,11 +28,14 @@ int main(int argc, char** argv)
     try
     {
         std::string host = Environment("KLYRO_HOST", "0.0.0.0");
-        int port = ReadPort(Environment("KLYRO_PORT", "8080"));
+        int port = ReadPort(Environment(
+            "KLYRO_PORT", Environment("PORT", "8080")));
         std::filesystem::path database = Environment("KLYRO_DATABASE", "/data/klyro.sqlite");
         std::filesystem::path migrations = Environment("KLYRO_MIGRATIONS", "/app/migrations");
         std::filesystem::path assets = Environment("KLYRO_ASSETS", "/data/assets");
-        std::string publicBaseUrl = Environment("PUBLIC_BASE_URL", "http://localhost:8080");
+        std::filesystem::path web = Environment("KLYRO_WEB", "/app/web");
+        std::string publicBaseUrl = Environment(
+            "PUBLIC_BASE_URL", "https://klyro-production-10d25636.up.railway.app");
         const std::string deviceSecret = Environment("DEVICE_ID_HMAC_SECRET", "");
 
         for (int index = 1; index < argc; ++index)
@@ -41,7 +44,8 @@ int main(int argc, char** argv)
             if (argument == "--help")
             {
                 std::cout << "Usage: klyro-backend [--host HOST] [--port PORT] "
-                             "[--database PATH] [--migrations PATH] [--asset-directory PATH]\n";
+                             "[--database PATH] [--migrations PATH] [--asset-directory PATH] "
+                             "[--web-directory PATH]\n";
                 return 0;
             }
             if (index + 1 >= argc)
@@ -57,13 +61,15 @@ int main(int argc, char** argv)
                 migrations = value;
             else if (argument == "--asset-directory")
                 assets = value;
+            else if (argument == "--web-directory")
+                web = value;
             else if (argument == "--public-base-url")
                 publicBaseUrl = value;
             else
                 throw std::invalid_argument("Unknown option: " + argument);
         }
 
-        return RunApiServer(host, port, database, migrations, assets,
+        return RunApiServer(host, port, database, migrations, assets, web,
                             publicBaseUrl, deviceSecret);
     }
     catch (const std::exception& exception)

@@ -52,7 +52,7 @@ cmake -S server -B build/server -DCMAKE_BUILD_TYPE=Release
 cmake --build build/server --parallel
 ./build/server/klyro-backend --host 0.0.0.0 --port 8080 \
   --database data/klyro.sqlite --migrations server/migrations \
-  --asset-directory data/assets
+  --asset-directory data/assets --web-directory server/web
 ```
 
 In production, terminate TLS at a reverse proxy and set `PUBLIC_BASE_URL` to
@@ -63,10 +63,9 @@ plain HTTP port directly to the public internet.
 ### Windows client
 
 The client fetches its API origin from [`server-url.txt`](server-url.txt) over
-HTTPS from the repository's `main` branch at startup. The committed value is a
-temporary local-development placeholder; replace it with the deployed HTTPS
-origin before distributing clients. For local development, set `KLYRO_API_URL`
-to override the GitHub-hosted value:
+HTTPS from the repository's `main` branch at startup. It currently points to
+the Klyro Railway site. For local development, set `KLYRO_API_URL` to override
+the GitHub-hosted value:
 
 ```powershell
 $env:KLYRO_API_URL="http://127.0.0.1:8080"
@@ -348,13 +347,14 @@ settings directory. These controls are local to the client.
 
 ## Linux Docker deployment
 
-The Docker Compose service runs the published native C++ API image, applies
-migrations at startup, and persists the SQLite database and uploaded files in a
-named volume.
-Configure a reverse proxy for HTTPS, then set `PUBLIC_BASE_URL` and update
-`server-url.txt` with the same public origin. The URL file is public repository
-configuration, not a secret; protect changes to the default branch because
-clients trust that file when selecting where to send API requests.
+The Docker Compose service runs the published native C++ API image and landing
+page, applies migrations at startup, and persists the database and uploaded
+assets in a named volume. The Railway deployment serves the site at
+<https://klyro-production-10d25636.up.railway.app>; its homepage lists public
+games through the same-origin API. The service listens on Railway's injected
+`PORT` (and falls back to 8080 locally). Set `PUBLIC_BASE_URL` to the Railway
+HTTPS origin. The public `server-url.txt` selects the API trusted by desktop
+clients, so protect changes to the default branch.
 
 After a successful push to `main`, the C++ backend workflow publishes the image
 to GitHub Container Registry as

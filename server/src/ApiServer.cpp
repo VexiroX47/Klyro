@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <regex>
@@ -381,6 +382,7 @@ std::optional<std::int64_t> PathId(const std::string& path, const std::string& p
 }
 
 void HandleRequest(Database& db, const std::filesystem::path& assetDirectory,
+                   const std::string& landingPage,
                    const std::string& publicBaseUrl, const std::string& deviceSecret,
                    const httplib::Request& request, httplib::Response& response)
 {
@@ -400,8 +402,15 @@ void HandleRequest(Database& db, const std::filesystem::path& assetDirectory,
     }
     if (method == "GET" && path == "/")
     {
-        Success(response, {{"name", "Klyro Backend"}, {"version", "2.0.0"},
-                           {"docs", "/api/v1"}});
+        response.set_header("Cache-Control", "no-cache");
+        response.set_header("X-Content-Type-Options", "nosniff");
+        response.set_header("Referrer-Policy", "strict-origin-when-cross-origin");
+        response.set_header("Content-Security-Policy",
+                            "default-src 'self'; img-src 'self' https: data:; "
+                            "style-src 'self' 'unsafe-inline'; "
+                            "script-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                            "base-uri 'none'; frame-ancestors 'none'");
+        response.set_content(landingPage, "text/html; charset=utf-8");
         return;
     }
     if (method == "GET" && path == "/api/v1")
@@ -2011,10 +2020,20 @@ int RunApiServer(const std::string& host, int port,
                  const std::filesystem::path& databasePath,
                  const std::filesystem::path& migrationDirectory,
                  const std::filesystem::path& assetDirectory,
+                 const std::filesystem::path& webDirectory,
                  const std::string& publicBaseUrl,
                  const std::string& deviceIdHmacSecret)
 {
     std::filesystem::create_directories(assetDirectory);
+    std::ifstream landingPageFile(webDirectory / "index.html", std::ios::binary);
+    if (!landingPageFile)
+        throw std::runtime_error("Could not read frontend: " +
+                                 (webDirectory / "index.html").string());
+    const std::string landingPage((std::istreambuf_iterator<char>(landingPageFile)),
+                                  std::istreambuf_iterator<char>());
+    if (landingPage.empty())
+        throw std::runtime_error("Frontend index.html is empty");
+
     Database database(databasePath);
     database.Migrate(migrationDirectory);
 
@@ -2032,7 +2051,8 @@ int RunApiServer(const std::string& host, int port,
         std::lock_guard<std::mutex> lock(databaseMutex);
         try
         {
-            HandleRequest(database, assetDirectory, publicBaseUrl, deviceIdHmacSecret,
+            HandleRequest(database, assetDirectory, landingPage,
+                          publicBaseUrl, deviceIdHmacSecret,
                           request, response);
         }
         catch (const std::exception& exception)
