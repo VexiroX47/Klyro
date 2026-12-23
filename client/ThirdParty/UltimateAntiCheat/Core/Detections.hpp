@@ -1,6 +1,7 @@
 //By AlSch092 @github
 #pragma once
 #include "../Network/NetClient.hpp" //Net Comms
+#include "../Common/Settings.hpp"
 #include "../Environment/Services.hpp" //`Services` class
 #include "../Common/EvidenceLocker.hpp" //evidence locker/flags manager
 #include "../Obscure/ntldr.hpp" //dll notification structures
