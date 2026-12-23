@@ -14,6 +14,20 @@ int main()
     assert(parsed.mouseSensitivity == defaults.mouseSensitivity);
     assert(parsed.fieldOfView == defaults.fieldOfView);
     assert(parsed.moveForwardKey == defaults.moveForwardKey);
+    assert(parsed.graphicsQuality == defaults.graphicsQuality);
+    assert(parsed.effectsEnabled == defaults.effectsEnabled);
+    assert(parsed.chatEnabled == defaults.chatEnabled);
+    assert(parsed.masterVolume == defaults.masterVolume);
+
+    nlohmann::json versionOne = defaults.ToJson();
+    versionOne["version"] = 1;
+    versionOne.erase("graphicsQuality");
+    versionOne.erase("effectsEnabled");
+    versionOne.erase("chatEnabled");
+    versionOne.erase("masterVolume");
+    versionOne.erase("effectsVolume");
+    versionOne.erase("musicVolume");
+    assert(ClientSettings::FromJson(versionOne, parsed, error));
 
     nlohmann::json invalid = defaults.ToJson();
     invalid["fieldOfView"] = 120.0;
@@ -25,5 +39,13 @@ int main()
 
     invalid = defaults.ToJson();
     invalid["jumpKey"] = 256;
+    assert(!ClientSettings::FromJson(invalid, parsed, error));
+
+    invalid = defaults.ToJson();
+    invalid["graphicsQuality"] = 9;
+    assert(!ClientSettings::FromJson(invalid, parsed, error));
+
+    invalid = defaults.ToJson();
+    invalid["masterVolume"] = 1.5;
     assert(!ClientSettings::FromJson(invalid, parsed, error));
 }

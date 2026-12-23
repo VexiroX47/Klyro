@@ -1505,7 +1505,7 @@ static int RunApp()
         bool enterDown = window.IsKeyDown(GLFW_KEY_ENTER);
         const bool enterPressed = enterDown && !enterWasDown;
         bool openedChatThisFrame = false;
-        if (!homeScreen && !menuOpen)
+        if (!homeScreen && !menuOpen && clientSettings.chatEnabled)
         {
             if (!chatOpen && ((slashDown && !slashWasDown) || (enterDown && !enterWasDown)))
             {
@@ -1651,21 +1651,84 @@ static int RunApp()
                     }
                     else
                     {
-                        const float bindingStartY = menuSettingsRowY + 174.0f * ui;
-                        const float bindingX = screenWidth - menuMargin - 130.0f * ui;
-                        for (int action = 0; action < 6; ++action)
+                        const float qualityRowY = menuSettingsRowY + 172.0f * ui;
+                        const float effectsRowY = menuSettingsRowY + 212.0f * ui;
+                        const float chatRowY = menuSettingsRowY + 252.0f * ui;
+                        const float masterRowY = menuSettingsRowY + 292.0f * ui;
+                        const float effectsVolumeRowY = menuSettingsRowY + 332.0f * ui;
+                        const float musicRowY = menuSettingsRowY + 372.0f * ui;
+                        if (inside(minusX, qualityRowY, controlW, controlH))
                         {
-                            const float bindingY =
-                                bindingStartY + static_cast<float>(action) * 36.0f * ui;
-                            if (!inside(bindingX, bindingY, 130.0f * ui, 30.0f * ui))
-                                continue;
-                            rebindingAction = action;
-                            for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key)
-                                previousBindingKeys[static_cast<size_t>(key)] =
-                                    window.IsKeyDown(key);
-                            pageStatus = "Press a key to bind; Escape cancels";
-                            pageStatusIsError = false;
-                            break;
+                            clientSettings.graphicsQuality =
+                                std::clamp(clientSettings.graphicsQuality - 1, 0, 2);
+                            saveClientSettings();
+                        }
+                        else if (inside(plusX, qualityRowY, controlW, controlH))
+                        {
+                            clientSettings.graphicsQuality =
+                                std::clamp(clientSettings.graphicsQuality + 1, 0, 2);
+                            saveClientSettings();
+                        }
+                        else if (inside(screenWidth - menuMargin - 120.0f * ui,
+                                        effectsRowY, 120.0f * ui, controlH))
+                        {
+                            clientSettings.effectsEnabled = !clientSettings.effectsEnabled;
+                            saveClientSettings();
+                        }
+                        else if (inside(screenWidth - menuMargin - 120.0f * ui,
+                                        chatRowY, 120.0f * ui, controlH))
+                        {
+                            clientSettings.chatEnabled = !clientSettings.chatEnabled;
+                            saveClientSettings();
+                        }
+                        else
+                        {
+                            const float volumeRows[] = {
+                                masterRowY, effectsVolumeRowY, musicRowY
+                            };
+                            float* volumes[] = {
+                                &clientSettings.masterVolume,
+                                &clientSettings.effectsVolume,
+                                &clientSettings.musicVolume,
+                            };
+                            bool handled = false;
+                            for (int i = 0; i < 3; ++i)
+                            {
+                                if (inside(minusX, volumeRows[i], controlW, controlH))
+                                {
+                                    *volumes[i] = std::clamp(*volumes[i] - 0.10f, 0.0f, 1.0f);
+                                    handled = true;
+                                }
+                                else if (inside(plusX, volumeRows[i], controlW, controlH))
+                                {
+                                    *volumes[i] = std::clamp(*volumes[i] + 0.10f, 0.0f, 1.0f);
+                                    handled = true;
+                                }
+                                if (handled)
+                                {
+                                    saveClientSettings();
+                                    break;
+                                }
+                            }
+                            if (!handled)
+                            {
+                                const float bindingStartY = menuSettingsRowY + 412.0f * ui;
+                                const float bindingX = screenWidth - menuMargin - 130.0f * ui;
+                                for (int action = 0; action < 6; ++action)
+                                {
+                                    const float bindingY =
+                                        bindingStartY + static_cast<float>(action) * 36.0f * ui;
+                                    if (!inside(bindingX, bindingY, 130.0f * ui, 30.0f * ui))
+                                        continue;
+                                    rebindingAction = action;
+                                    for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key)
+                                        previousBindingKeys[static_cast<size_t>(key)] =
+                                            window.IsKeyDown(key);
+                                    pageStatus = "Press a key to bind; Escape cancels";
+                                    pageStatusIsError = false;
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
@@ -3783,6 +3846,74 @@ static int RunApp()
                     hud.DrawTextCentered("+", plusX + controlW * 0.5f,
                                          fovRowY + 7.0f * ui, 16.0f * ui,
                                          glm::vec3(0.95f));
+
+                    const char* qualityNames[] = {"LOW", "MEDIUM", "HIGH"};
+                    const float qualityRowY = menuSettingsRowY + 172.0f * ui;
+                    hud.DrawText("Graphics quality",
+                                 menuMargin, qualityRowY + 6.0f * ui,
+                                 15.0f * ui, glm::vec3(0.94f));
+                    hud.DrawTextCentered(qualityNames[clientSettings.graphicsQuality],
+                                         minusX - 54.0f * ui,
+                                         qualityRowY + 7.0f * ui,
+                                         13.0f * ui, glm::vec3(0.78f));
+                    hud.Rect(minusX, qualityRowY, controlW, controlH, rowColor);
+                    hud.DrawTextCentered("-", minusX + controlW * 0.5f,
+                                         qualityRowY + 7.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+                    hud.Rect(plusX, qualityRowY, controlW, controlH, rowColor);
+                    hud.DrawTextCentered("+", plusX + controlW * 0.5f,
+                                         qualityRowY + 7.0f * ui, 16.0f * ui,
+                                         glm::vec3(0.95f));
+
+                    const float effectsRowY = menuSettingsRowY + 212.0f * ui;
+                    const float chatRowY = menuSettingsRowY + 252.0f * ui;
+                    const float toggleX = screenWidth - menuMargin - 120.0f * ui;
+                    hud.DrawText("Visual effects",
+                                 menuMargin, effectsRowY + 6.0f * ui,
+                                 15.0f * ui, glm::vec3(0.94f));
+                    hud.Rect(toggleX, effectsRowY, 120.0f * ui, controlH, rowColor);
+                    hud.DrawTextCentered(clientSettings.effectsEnabled ? "ON" : "OFF",
+                                         toggleX + 60.0f * ui,
+                                         effectsRowY + 7.0f * ui,
+                                         13.0f * ui, glm::vec3(0.95f));
+                    hud.DrawText("Chat",
+                                 menuMargin, chatRowY + 6.0f * ui,
+                                 15.0f * ui, glm::vec3(0.94f));
+                    hud.Rect(toggleX, chatRowY, 120.0f * ui, controlH, rowColor);
+                    hud.DrawTextCentered(clientSettings.chatEnabled ? "ON" : "OFF",
+                                         toggleX + 60.0f * ui,
+                                         chatRowY + 7.0f * ui,
+                                         13.0f * ui, glm::vec3(0.95f));
+
+                    const float masterRowY = menuSettingsRowY + 292.0f * ui;
+                    const float effectsVolumeRowY = menuSettingsRowY + 332.0f * ui;
+                    const float musicRowY = menuSettingsRowY + 372.0f * ui;
+                    const float volumeRows[] = { masterRowY, effectsVolumeRowY, musicRowY };
+                    const char* volumeLabels[] = { "Master volume", "Effects volume", "Music volume" };
+                    const float* volumeValues[] = {
+                        &clientSettings.masterVolume,
+                        &clientSettings.effectsVolume,
+                        &clientSettings.musicVolume,
+                    };
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        hud.DrawText(volumeLabels[i],
+                                     menuMargin, volumeRows[i] + 6.0f * ui,
+                                     15.0f * ui, glm::vec3(0.94f));
+                        hud.DrawTextCentered(
+                            std::to_string(static_cast<int>(*volumeValues[i] * 100.0f)) + "%",
+                            minusX - 54.0f * ui,
+                            volumeRows[i] + 7.0f * ui,
+                            13.0f * ui, glm::vec3(0.78f));
+                        hud.Rect(minusX, volumeRows[i], controlW, controlH, rowColor);
+                        hud.DrawTextCentered("-", minusX + controlW * 0.5f,
+                                             volumeRows[i] + 7.0f * ui, 16.0f * ui,
+                                             glm::vec3(0.95f));
+                        hud.Rect(plusX, volumeRows[i], controlW, controlH, rowColor);
+                        hud.DrawTextCentered("+", plusX + controlW * 0.5f,
+                                             volumeRows[i] + 7.0f * ui, 16.0f * ui,
+                                             glm::vec3(0.95f));
+                    }
 
                     const float bindingStartY = menuSettingsRowY + 174.0f * ui;
                     const float bindingX = screenWidth - menuMargin - 130.0f * ui;

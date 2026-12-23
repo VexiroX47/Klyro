@@ -15,6 +15,12 @@ struct ClientSettings
     int moveRightKey = 'D';
     int jumpKey = 32;
     int sprintKey = 340;
+    int graphicsQuality = 1;
+    bool effectsEnabled = true;
+    bool chatEnabled = true;
+    float masterVolume = 1.0f;
+    float effectsVolume = 1.0f;
+    float musicVolume = 0.8f;
 
     nlohmann::json ToJson() const;
     static bool FromJson(const nlohmann::json& data, ClientSettings& settings,

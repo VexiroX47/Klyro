@@ -78,12 +78,44 @@ bool ReadKey(const nlohmann::json& data, const char* name, int& key,
     return true;
 }
 
+bool ReadBool(const nlohmann::json& data, const char* name, bool& value,
+              std::string& error)
+{
+    const auto found = data.find(name);
+    if (found == data.end() || !found->is_boolean())
+    {
+        error = std::string("Settings field '") + name + "' must be a boolean";
+        return false;
+    }
+    value = found->get<bool>();
+    return true;
+}
+
+bool ReadInt(const nlohmann::json& data, const char* name, int minimum,
+             int maximum, int& value, std::string& error)
+{
+    const auto found = data.find(name);
+    if (found == data.end() || !found->is_number_integer())
+    {
+        error = std::string("Settings field '") + name + "' must be an integer";
+        return false;
+    }
+    const long long parsed = found->get<long long>();
+    if (parsed < minimum || parsed > maximum)
+    {
+        error = std::string("Settings field '") + name + "' is out of range";
+        return false;
+    }
+    value = static_cast<int>(parsed);
+    return true;
+}
+
 }
 
 nlohmann::json ClientSettings::ToJson() const
 {
     return {
-        {"version", 1},
+        {"version", 2},
         {"mouseSensitivity", mouseSensitivity},
         {"fieldOfView", fieldOfView},
         {"shiftLockEnabled", shiftLockEnabled},
@@ -93,6 +125,12 @@ nlohmann::json ClientSettings::ToJson() const
         {"moveRightKey", moveRightKey},
         {"jumpKey", jumpKey},
         {"sprintKey", sprintKey},
+        {"graphicsQuality", graphicsQuality},
+        {"effectsEnabled", effectsEnabled},
+        {"chatEnabled", chatEnabled},
+        {"masterVolume", masterVolume},
+        {"effectsVolume", effectsVolume},
+        {"musicVolume", musicVolume},
     };
 }
 
@@ -101,7 +139,8 @@ bool ClientSettings::FromJson(const nlohmann::json& data, ClientSettings& settin
 {
     error.clear();
     if (!data.is_object() || !data.contains("version") ||
-        !data["version"].is_number_integer() || data["version"] != 1 ||
+        !data["version"].is_number_integer() ||
+        (data["version"] != 1 && data["version"] != 2) ||
         !data.contains("shiftLockEnabled") ||
         !data["shiftLockEnabled"].is_boolean())
     {
@@ -133,6 +172,20 @@ bool ClientSettings::FromJson(const nlohmann::json& data, ClientSettings& settin
         return false;
     }
     parsed.shiftLockEnabled = data["shiftLockEnabled"].get<bool>();
+    if (data["version"] == 2)
+    {
+        if (!ReadInt(data, "graphicsQuality", 0, 2,
+                     parsed.graphicsQuality, error) ||
+            !ReadBool(data, "effectsEnabled", parsed.effectsEnabled, error) ||
+            !ReadBool(data, "chatEnabled", parsed.chatEnabled, error) ||
+            !ReadNumber(data, "masterVolume", 0.0f, 1.0f,
+                        parsed.masterVolume, error) ||
+            !ReadNumber(data, "effectsVolume", 0.0f, 1.0f,
+                        parsed.effectsVolume, error) ||
+            !ReadNumber(data, "musicVolume", 0.0f, 1.0f,
+                        parsed.musicVolume, error))
+            return false;
+    }
     settings = parsed;
     return true;
 }
