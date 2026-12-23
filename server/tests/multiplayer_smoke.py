@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 
 
-binary, migrations = sys.argv[1:3]
+binary, migrations, web_directory = sys.argv[1:4]
 
 
 def request(base, path, method="GET", body=None, token=None):
@@ -31,17 +31,21 @@ with socket.socket() as sock:
 base = "http://127.0.0.1:" + str(port)
 
 with tempfile.TemporaryDirectory(prefix="klyro-backend-test-") as data_dir:
+    environment = os.environ.copy()
+    environment.pop("KLYRO_PORT", None)
+    environment["PORT"] = str(port)
     process = subprocess.Popen(
         [
             binary,
             "--host", "127.0.0.1",
-            "--port", str(port),
             "--database", os.path.join(data_dir, "test.sqlite"),
             "--migrations", migrations,
             "--asset-directory", os.path.join(data_dir, "assets"),
+            "--web-directory", web_directory,
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        env=environment,
     )
     try:
         for _ in range(100):
@@ -55,6 +59,11 @@ with tempfile.TemporaryDirectory(prefix="klyro-backend-test-") as data_dir:
                 time.sleep(0.05)
         else:
             raise RuntimeError("Backend did not become healthy")
+
+        with urllib.request.urlopen(base + "/", timeout=3) as response:
+            page = response.read().decode()
+            assert response.headers.get_content_type() == "text/html", response.headers
+            assert "<title>Klyro | Play and create worlds</title>" in page
 
         for username in ("first_player", "second_player"):
             status, _ = request(
