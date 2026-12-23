@@ -79,8 +79,6 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
             L"devenv.exe",
             L"vsdbg.exe",
             L"VsDebugConsole.exe",
-            L"Code.exe",
-            L"Code - Insiders.exe",
             L"Klyro-Setup.exe",
             L"KlyroInstaller.exe"
         };
