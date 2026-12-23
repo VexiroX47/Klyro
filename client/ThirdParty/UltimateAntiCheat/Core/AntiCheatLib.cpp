@@ -131,10 +131,13 @@ struct AntiCheat::Impl
             Logger::logfw(Info, L"Loaded driver: %s from path %s", GetConfig()->GetKMDriverName().c_str(), absolutePath);
         }
 
-		if (this->Initialize("GAMECODE-COOLGAME1") != Error::OK) //initialize AC , this will start all detections + preventions
+		const Error initializationResult = this->Initialize("GAMECODE-COOLGAME1");
+		if (initializationResult != Error::OK) //initialize AC, this starts all detections + preventions
 		{
 			Logger::logf(Err, "Failed to initialize AntiCheat @ Impl::Impl(). Shutting down.");
-			throw AntiCheatInitFail(AntiCheatInitFailReason::StartupFailed);
+			throw AntiCheatInitFail(initializationResult == Error::PARENT_PROCESS_MISMATCH
+				? AntiCheatInitFailReason::ParentProcessMismatch
+				: AntiCheatInitFailReason::StartupFailed);
 		}
 
         if (this->LaunchDefenses() != Error::OK)

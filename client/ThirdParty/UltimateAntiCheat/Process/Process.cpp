@@ -55,6 +55,11 @@ void Process::SetLaunchParentName(const std::wstring& parentName)
     LaunchParentName = parentName;
 }
 
+std::wstring Process::GetLaunchParentName()
+{
+    return LaunchParentName;
+}
+
 /*
     HasExportedFunction checks a loaded module if it's exported `functionName`. Useful for anti-VEH debuggers, since these generally inject themselves into the process and export initialization routines
     returns   true if `dllName` has `functionName` exported.

@@ -121,6 +121,7 @@ public:
 
 	static DWORD GetParentProcessId();
 	static void SetLaunchParentName(const std::wstring& parentName);
+	static std::wstring GetLaunchParentName();
 	static bool CheckParentProcess(__in const std::wstring& desiredParent, __in const bool bShouldCheckSignature);
 
 	std::wstring GetParentName() const noexcept { return this->_ParentProcessName; }
