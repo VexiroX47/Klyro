@@ -6,7 +6,6 @@
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #endif
 #include <httplib.h>
-#include <nlohmann/json.hpp>
 
 #include <windows.h>
 #include <shellapi.h>
@@ -153,6 +152,25 @@ bool ParseHttpsUrl(const std::string& url, std::string& host, std::string& path)
         host == "objects.githubusercontent.com";
 }
 
+bool ExtractReleaseTag(const std::string& html, std::string& tag)
+{
+    constexpr char marker[] = "/releases/tag/";
+    const std::size_t markerPosition = html.find(marker);
+    if (markerPosition == std::string::npos)
+        return false;
+
+    const std::size_t tagStart = markerPosition + sizeof(marker) - 1;
+    std::size_t tagEnd = html.find_first_of("\"'<#?", tagStart);
+    if (tagEnd == std::string::npos)
+        tagEnd = html.size();
+    if (tagEnd > tagStart)
+    {
+        tag = html.substr(tagStart, tagEnd - tagStart);
+        return true;
+    }
+    return false;
+}
+
 bool DownloadInstaller(const std::string& url, std::filesystem::path& installerPath,
     UpdateState& state, std::wstring& error)
 {
@@ -266,56 +284,65 @@ bool DownloadInstaller(const std::string& url, std::filesystem::path& installerP
 
 void CheckForUpdates(UpdateState& state)
 {
-    httplib::SSLClient http("api.github.com");
+    httplib::SSLClient http("github.com");
     http.set_connection_timeout(3, 0);
-    http.set_read_timeout(5, 0);
-    http.set_follow_location(true);
+    http.set_read_timeout(10, 0);
+    http.set_follow_location(false);
     const httplib::Headers headers{
-        {"Accept", "application/vnd.github+json"},
+        {"Accept", "text/html"},
         {"User-Agent", "Klyro-Updater"}
     };
     const auto response = http.Get(
-        "/repos/klyroX101010/Klyro/releases/latest", headers);
+        "/klyrox101010/klyro/releases/latest", headers);
     if (state.cancelRequested.load())
     {
         FinishWorker(state, UpdateOutcome::Cancelled);
         return;
     }
-    if (!response || response->status == 404)
+    if (!response)
     {
-        if (!response)
-        {
-            LogUpdateFailure("Klyro updater: could not check the latest GitHub release");
-            SetFailureMessage(state,
-                L"Could not check GitHub for updates. Check your connection and try again.");
-            FinishWorker(state, UpdateOutcome::Failed);
-        }
-        else
-        {
-            FinishWorker(state, UpdateOutcome::NoUpdate);
-        }
+        LogUpdateFailure("Klyro updater: could not check the latest GitHub release");
+        SetFailureMessage(state,
+            L"Could not check GitHub for updates. Check your connection and try again.");
+        FinishWorker(state, UpdateOutcome::Failed);
         return;
     }
-    if (response->status != 200)
+    if (response->status == 404)
+    {
+        FinishWorker(state, UpdateOutcome::NoUpdate);
+        return;
+    }
+    std::string releaseTag;
+    if (response->status == 301 || response->status == 302 ||
+        response->status == 303 || response->status == 307 ||
+        response->status == 308)
+    {
+        if (!ExtractReleaseTag(response->get_header_value("Location"), releaseTag))
+        {
+            LogUpdateFailure("Klyro updater: GitHub release redirect did not contain a release tag");
+            SetFailureMessage(state, L"GitHub returned invalid update information.");
+            FinishWorker(state, UpdateOutcome::Failed);
+            return;
+        }
+    }
+    else if (response->status == 200)
+    {
+        if (!ExtractReleaseTag(response->body, releaseTag))
+        {
+            LogUpdateFailure("Klyro updater: GitHub release page did not contain a release tag");
+            SetFailureMessage(state, L"GitHub returned invalid update information.");
+            FinishWorker(state, UpdateOutcome::Failed);
+            return;
+        }
+    }
+    else
     {
         LogUpdateFailure("Klyro updater: GitHub returned an unsuccessful release response");
         SetFailureMessage(state, L"GitHub could not provide update information.");
         FinishWorker(state, UpdateOutcome::Failed);
         return;
     }
-
-    const nlohmann::json release = nlohmann::json::parse(response->body, nullptr, false);
-    if (release.is_discarded() || !release.is_object()
-        || !release.contains("tag_name") || !release["tag_name"].is_string()
-        || !release.contains("assets") || !release["assets"].is_array())
-    {
-        LogUpdateFailure("Klyro updater: GitHub returned invalid release metadata");
-        SetFailureMessage(state, L"GitHub returned invalid update information.");
-        FinishWorker(state, UpdateOutcome::Failed);
-        return;
-    }
-
-    std::string latestTag = release["tag_name"].get<std::string>();
+    std::string latestTag = releaseTag;
     if (!latestTag.empty() && latestTag.front() == 'v')
     {
         latestTag.erase(latestTag.begin());
@@ -336,21 +363,10 @@ void CheckForUpdates(UpdateState& state)
         return;
     }
 
-    std::string downloadUrl;
-    for (const auto& asset : release["assets"])
-    {
-        if (asset.is_object() && asset.contains("name") && asset["name"].is_string()
-            && asset["name"].get<std::string>() == "Klyro-Setup.exe"
-            && asset.contains("browser_download_url")
-            && asset["browser_download_url"].is_string())
-        {
-            downloadUrl = asset["browser_download_url"].get<std::string>();
-            break;
-        }
-    }
-    constexpr char expectedUrlPrefix[] =
-        "https://github.com/klyroX101010/Klyro/releases/download/";
-    if (downloadUrl.rfind(expectedUrlPrefix, 0) != 0 || state.cancelRequested.load())
+    const std::string downloadUrl =
+        "https://github.com/klyrox101010/klyro/releases/download/" +
+        releaseTag + "/Klyro-Setup.exe";
+    if (releaseTag.empty() || state.cancelRequested.load())
     {
         if (!state.cancelRequested.load())
             SetFailureMessage(state, L"The latest release does not contain a valid installer URL.");
