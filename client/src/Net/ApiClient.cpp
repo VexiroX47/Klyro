@@ -194,6 +194,9 @@ ApiResult ApiClient::FetchGames()
             item.averageRating = game.value("averageRating", 0.0);
             item.ratingCount = game.value("ratingCount", 0LL);
             item.isFavorite = game.value("isFavorite", false);
+            item.creatorName = game.value("creatorName", "");
+            item.isFeatured = game.value("isFeatured", false);
+            item.weeklyVisits = game.value("weeklyVisits", 0LL);
             m_Games.push_back(item);
         }
     }
@@ -214,6 +217,11 @@ ApiResult ApiClient::ToggleGameFavorite(long long gameId)
         return {false, 0, "Invalid game ID", nlohmann::json::object()};
     return Request("POST", "/api/v1/games/" + std::to_string(gameId) + "/favorite",
                    {}, true);
+}
+
+ApiResult ApiClient::FetchDiscovery()
+{
+    return Request("GET", "/api/v1/discovery?limit=10");
 }
 
 ApiResult ApiClient::DeleteGame(long long gameId)
