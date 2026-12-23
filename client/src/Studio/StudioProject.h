@@ -31,6 +31,9 @@ struct StudioProject
 };
 
 StudioProject CreateDefaultStudioProject();
+StudioProject CreateObbyTutorialProject();
+StudioProject CreateRacingTemplateProject();
+StudioProject CreateShowcaseTemplateProject();
 bool SaveStudioProjectLocally(const StudioProject& project, std::string& error);
 bool LoadStudioProjectLocally(const std::string& name, StudioProject& project,
                               std::string& error);

@@ -271,6 +271,7 @@ struct StudioEditor
         if (bar(3, "Load local")) action = Action::Load;
         if (bar(4, "Publish")) popup = 1;
         if (bar(5, "Play test")) action = Action::PlayTest;
+        if (bar(6, "Templates")) popup = 4;
         if (bar(6, "Duplicate") && selected >= 0 && count() < 256)
         {
             if (history.Copy(project, selected) && history.CanPaste(project))
@@ -403,7 +404,9 @@ struct StudioEditor
             const float bx = w / 2 - 260 * ui, by = h / 2 - 70 * ui;
             hud.Rect(0, 0, w, h, glm::vec3(0), 0.6f);
             hud.Rect(bx, by, 520 * ui, 140 * ui, panel);
-            hud.DrawText(popup == 1 ? "Are you sure you want to publish?" : "Save changes before leaving?",
+            hud.DrawText(popup == 1 ? "Are you sure you want to publish?" :
+                         popup == 4 ? "Choose a Studio template" :
+                         "Save changes before leaving?",
                          bx + 20 * ui, by + 24 * ui, 22 * ui, glm::vec3(1));
             auto choice = [&](int i, const char* label)
             { return Button(hud, bx + (20 + i * 165) * ui, by + 82 * ui, 150 * ui, 38 * ui, label); };
@@ -411,6 +414,12 @@ struct StudioEditor
             {
                 if (choice(0, "Publish")) { action = Action::Publish; popup = 0; }
                 if (choice(1, "Cancel")) popup = 0;
+            }
+            else if (popup == 4)
+            {
+                if (choice(0, "Obby")) { project = CreateObbyTutorialProject(); selected = -1; popup = 0; }
+                if (choice(1, "Racing")) { project = CreateRacingTemplateProject(); selected = -1; popup = 0; }
+                if (choice(2, "Showcase")) { project = CreateShowcaseTemplateProject(); selected = -1; popup = 0; }
             }
             else
             {

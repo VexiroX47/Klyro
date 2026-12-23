@@ -295,6 +295,83 @@ StudioProject CreateDefaultStudioProject()
     return project;
 }
 
+StudioProject CreateObbyTutorialProject()
+{
+    StudioProject project;
+    project.name = "Obby Tutorial";
+    project.description = "A guided obstacle course starter.";
+    project.parts.push_back({
+        "Spawn", {0.0f, 0.0f, 0.0f}, {8.0f, 1.0f, 8.0f},
+        glm::vec3(0.0f), {0.20f, 0.78f, 0.38f}, "Spawn", 0,
+    });
+    project.parts.push_back({
+        "Checkpoint1", {10.0f, 1.0f, 0.0f}, {5.0f, 1.0f, 5.0f},
+        glm::vec3(0.0f), {0.25f, 0.62f, 0.90f},
+    });
+    project.parts.push_back({
+        "DangerStep", {17.0f, 1.0f, 0.0f}, {4.0f, 1.0f, 4.0f},
+        glm::vec3(0.0f), {0.90f, 0.18f, 0.15f}, "Hazard", 25,
+    });
+    project.parts.push_back({
+        "Finish", {24.0f, 1.0f, 0.0f}, {8.0f, 1.0f, 8.0f},
+        glm::vec3(0.0f), {1.0f, 0.80f, 0.20f},
+    });
+    project.script =
+        "-- Obby tutorial\n"
+        "print(\"Reach the finish!\")\n"
+        "onTouch(\"DangerStep\", \"hurt\")\n"
+        "function(\"hurt\")\n"
+        "print(\"Watch out for hazards\")\n"
+        "end()\n";
+    return project;
+}
+
+StudioProject CreateRacingTemplateProject()
+{
+    StudioProject project;
+    project.name = "Racing Template";
+    project.description = "A straight track for a racing experience.";
+    project.parts.push_back({
+        "Start", {0.0f, 0.0f, 0.0f}, {12.0f, 1.0f, 12.0f},
+        glm::vec3(0.0f), {0.20f, 0.78f, 0.38f}, "Spawn", 0,
+    });
+    project.parts.push_back({
+        "Track", {0.0f, -0.5f, 20.0f}, {12.0f, 1.0f, 52.0f},
+        glm::vec3(0.0f), {0.24f, 0.28f, 0.34f},
+    });
+    project.parts.push_back({
+        "Finish", {0.0f, 0.0f, 46.0f}, {12.0f, 1.0f, 8.0f},
+        glm::vec3(0.0f), {1.0f, 0.80f, 0.20f},
+    });
+    project.script =
+        "-- Racing template\n"
+        "print(\"Race to the finish\")\n";
+    return project;
+}
+
+StudioProject CreateShowcaseTemplateProject()
+{
+    StudioProject project;
+    project.name = "Showcase Template";
+    project.description = "A colorful social hangout template.";
+    project.parts.push_back({
+        "Spawn", {0.0f, 0.0f, 0.0f}, {16.0f, 1.0f, 16.0f},
+        glm::vec3(0.0f), {0.20f, 0.78f, 0.38f}, "Spawn", 0,
+    });
+    project.parts.push_back({
+        "Stage", {0.0f, 0.5f, -10.0f}, {10.0f, 1.0f, 6.0f},
+        glm::vec3(0.0f), {0.58f, 0.30f, 0.82f},
+    });
+    project.parts.push_back({
+        "Plaza", {0.0f, -0.5f, 12.0f}, {24.0f, 1.0f, 24.0f},
+        glm::vec3(0.0f), {0.32f, 0.55f, 0.38f},
+    });
+    project.script =
+        "-- Showcase template\n"
+        "print(\"Welcome to the plaza\")\n";
+    return project;
+}
+
 bool SaveStudioProjectLocally(const StudioProject& project, std::string& error)
 {
     if (!ValidateProject(project, error))
