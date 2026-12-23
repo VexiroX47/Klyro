@@ -5,7 +5,7 @@
 
 enum AntiCheatInitFailReason
 {
-    NullSettings, BadAlloc, DriverNotFound, DriverUnsigned, DriverLoadFail, DispatchFail, PreInitializeChecksDidNotPass, StartupFailed
+    NullSettings, BadAlloc, DriverNotFound, DriverUnsigned, DriverLoadFail, DispatchFail, PreInitializeChecksDidNotPass, StartupFailed, ParentProcessMismatch
 };
 
 class AntiCheatInitFail : public std::exception 
@@ -31,7 +31,8 @@ class AntiCheatInitFail : public std::exception
 			{ DriverLoadFail, "Could not load driver" },
 			{ DispatchFail, "API::Dispatch failed" },
 			{ PreInitializeChecksDidNotPass, "One or more pre-initialize checks did not pass"},
-			{ StartupFailed, "Startup failed, please check the logs for more information" }
+			{ StartupFailed, "Startup failed, please check the logs for more information" },
+			{ ParentProcessMismatch, "Parent process was not allowed" }
 		};
 	#else
 	const std::map<AntiCheatInitFailReason, const std::string> reasonExplainMap = //in release mode, hide string mappings to make reversing less straightforward
@@ -43,7 +44,8 @@ class AntiCheatInitFail : public std::exception
 			{ DriverLoadFail, "" },
 			{ DispatchFail, "" },
 			{ PreInitializeChecksDidNotPass, ""},
-			{ StartupFailed, "" }
+			{ StartupFailed, "" },
+			{ ParentProcessMismatch, "" }
     };
 	#endif
 };

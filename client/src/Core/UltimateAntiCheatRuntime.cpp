@@ -4,16 +4,44 @@
 #include "../../ThirdParty/UltimateAntiCheat/Common/EvidenceLocker.hpp"
 #include "../../ThirdParty/UltimateAntiCheat/Core/AntiCheatInitFail.hpp"
 #include "../../ThirdParty/UltimateAntiCheat/Common/Settings.hpp"
+#include "../../ThirdParty/UltimateAntiCheat/Process/Process.hpp"
+
+#include <windows.h>
 
 #include <list>
 #include <new>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
+#include <vector>
 #endif
 
 namespace klyro
 {
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+namespace
+{
+std::string ToUtf8(const std::wstring& value)
+{
+    if (value.empty())
+        return {};
+
+    const int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        value.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (length <= 1)
+        return {};
+
+    std::vector<char> buffer(static_cast<std::size_t>(length));
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.c_str(), -1,
+            buffer.data(), length, nullptr, nullptr) != length)
+    {
+        return {};
+    }
+    return std::string(buffer.data());
+}
+}
+#endif
+
 UltimateAntiCheatRuntime::UltimateAntiCheatRuntime(ApiClient& api)
     : m_api(api)
 {
@@ -107,6 +135,15 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
         case AntiCheatInitFailReason::StartupFailed:
             error = "UltimateAntiCheat startup failed";
             break;
+        case AntiCheatInitFailReason::ParentProcessMismatch:
+        {
+            const std::string parentName = ToUtf8(Process::GetLaunchParentName());
+            error = parentName.empty()
+                ? "UltimateAntiCheat rejected startup because it could not identify the launching process"
+                : "UltimateAntiCheat rejected launcher \"" + parentName +
+                    "\" because it is not allow-listed";
+            break;
+        }
         case AntiCheatInitFailReason::DriverNotFound:
             error = "UltimateAntiCheat driver was not found";
             break;
