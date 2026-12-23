@@ -152,6 +152,15 @@ bool ParseHttpsUrl(const std::string& url, std::string& host, std::string& path)
         host == "objects.githubusercontent.com";
 }
 
+void DeleteTemporaryInstaller(const std::filesystem::path& installerPath)
+{
+    if (installerPath.empty())
+        return;
+
+    DeleteFileW(installerPath.c_str());
+    RemoveDirectoryW(installerPath.parent_path().c_str());
+}
+
 bool ExtractReleaseTag(const std::string& html, std::string& tag)
 {
     constexpr char marker[] = "/releases/tag/";
@@ -261,13 +270,18 @@ bool DownloadInstaller(const std::string& url, std::filesystem::path& installerP
         return false;
     }
 
-    installerPath = tempName;
-    installerPath += L".exe";
     if (!DeleteFileW(tempName))
     {
-        error = L"Windows could not prepare the temporary installer file.";
+        error = L"Windows could not prepare a temporary folder for the installer.";
         return false;
     }
+    const std::filesystem::path installerDirectory(tempName);
+    if (!CreateDirectoryW(tempName, nullptr))
+    {
+        error = L"Windows could not create a temporary folder for the installer.";
+        return false;
+    }
+    installerPath = installerDirectory / L"Klyro-Setup.exe";
     std::ofstream installer(installerPath, std::ios::binary | std::ios::trunc);
     const bool writeSucceeded = installer &&
         static_cast<bool>(installer.write(installerData.data(),
@@ -275,7 +289,7 @@ bool DownloadInstaller(const std::string& url, std::filesystem::path& installerP
     installer.close();
     if (!writeSucceeded || !installer)
     {
-        DeleteFileW(installerPath.c_str());
+        DeleteTemporaryInstaller(installerPath);
         error = L"Windows could not save the downloaded installer.";
         return false;
     }
@@ -400,7 +414,7 @@ void CheckForUpdates(UpdateState& state)
     }
     if (state.cancelRequested.load())
     {
-        DeleteFileW(installerPath.c_str());
+        DeleteTemporaryInstaller(installerPath);
         FinishWorker(state, UpdateOutcome::Cancelled);
         return;
     }
@@ -635,7 +649,7 @@ bool CheckForUpdatesAndLaunch()
                     nullptr, executablePath, MAX_PATH);
                 if (length == 0 || length >= MAX_PATH)
                 {
-                    DeleteFileW(installerPath.c_str());
+                    DeleteTemporaryInstaller(installerPath);
                     ShowFailure(state, L"Could not locate Klyro. Starting the current version.");
                     continue;
                 }
@@ -653,7 +667,7 @@ bool CheckForUpdatesAndLaunch()
                     finished = true;
                     continue;
                 }
-                DeleteFileW(installerPath.c_str());
+                DeleteTemporaryInstaller(installerPath);
                 const std::wstring launchError =
                     L"Windows could not launch setup (error " +
                     std::to_wstring(reinterpret_cast<INT_PTR>(launchResult)) +
@@ -688,7 +702,7 @@ bool CheckForUpdatesAndLaunch()
     }
     if (!launchInstaller && !state.installerPath.empty())
     {
-        DeleteFileW(state.installerPath.c_str());
+        DeleteTemporaryInstaller(state.installerPath);
     }
     if (state.window != nullptr && IsWindow(state.window))
     {

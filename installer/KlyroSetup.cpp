@@ -84,6 +84,65 @@ std::wstring ErrorMessage(const std::wstring& operation, DWORD error = GetLastEr
     return message;
 }
 
+void ScheduleTemporaryUpdateInstallerCleanup()
+{
+    if (!g_updateMode)
+        return;
+
+    wchar_t executablePath[MAX_PATH]{};
+    const DWORD executableLength =
+        GetModuleFileNameW(nullptr, executablePath, MAX_PATH);
+    if (executableLength == 0 || executableLength >= MAX_PATH)
+        return;
+
+    const fs::path executable(executablePath);
+    if (CompareStringOrdinal(executable.filename().c_str(), -1,
+            L"Klyro-Setup.exe", -1, TRUE) != CSTR_EQUAL)
+    {
+        return;
+    }
+
+    const fs::path directory = executable.parent_path();
+    const std::wstring directoryName = directory.filename().native();
+    if (directoryName.size() != 11 ||
+        CompareStringOrdinal(directoryName.c_str(), 3, L"Kly", 3, TRUE) != CSTR_EQUAL ||
+        CompareStringOrdinal(directoryName.c_str() + 7, 4, L".tmp", 4, TRUE) != CSTR_EQUAL)
+    {
+        return;
+    }
+    for (std::size_t index = 3; index < 7; ++index)
+    {
+        const wchar_t value = directoryName[index];
+        if (!((value >= L'0' && value <= L'9') ||
+              (value >= L'a' && value <= L'f') ||
+              (value >= L'A' && value <= L'F')))
+        {
+            return;
+        }
+    }
+
+    wchar_t tempPath[MAX_PATH]{};
+    const DWORD tempPathLength = GetTempPathW(MAX_PATH, tempPath);
+    if (tempPathLength == 0 || tempPathLength >= MAX_PATH)
+        return;
+
+    std::wstring tempRoot(tempPath, tempPathLength);
+    while (tempRoot.size() > 3 &&
+        (tempRoot.back() == L'\\' || tempRoot.back() == L'/'))
+    {
+        tempRoot.pop_back();
+    }
+    const std::wstring directoryParent = directory.parent_path().native();
+    if (CompareStringOrdinal(tempRoot.c_str(), -1, directoryParent.c_str(), -1, TRUE)
+        != CSTR_EQUAL)
+    {
+        return;
+    }
+
+    MoveFileExW(executable.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    MoveFileExW(directory.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
 void ShowError(HWND owner, const std::wstring& message)
 {
     MessageBoxW(owner, message.c_str(), L"Klyro Setup", MB_OK | MB_ICONERROR);
@@ -777,12 +836,6 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             return 0;
         }
 
-        wchar_t executablePath[MAX_PATH];
-        const DWORD executableLength = GetModuleFileNameW(nullptr, executablePath, MAX_PATH);
-        if (executableLength > 0 && executableLength < MAX_PATH)
-        {
-            MoveFileExW(executablePath, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-        }
         DestroyWindow(window);
         return 0;
     }
@@ -1133,6 +1186,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     {
         result = RunInstaller(instance, showCommand);
     }
+
+    ScheduleTemporaryUpdateInstallerCleanup();
 
     if (SUCCEEDED(comResult))
     {
