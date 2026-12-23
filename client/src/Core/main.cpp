@@ -3578,6 +3578,68 @@ static int RunApp()
                          healthX, healthY - 24.0f * uiScale, 16.0f * uiScale,
                          glm::vec3(1.0f), 0.95f);
 
+            const float mapSize = 150.0f * uiScale;
+            const float mapX = static_cast<float>(screenWidth) - mapSize - 24.0f * uiScale;
+            const float mapY = 24.0f * uiScale;
+            const float mapCenterX = mapX + mapSize * 0.5f;
+            const float mapCenterY = mapY + mapSize * 0.5f;
+            hud.Rect(mapX, mapY, mapSize, mapSize,
+                     glm::vec3(0.035f, 0.045f, 0.060f), 0.82f, 10.0f * uiScale);
+            hud.Rect(mapX + 8.0f * uiScale, mapY + 8.0f * uiScale,
+                     mapSize - 16.0f * uiScale, mapSize - 16.0f * uiScale,
+                     glm::vec3(0.10f, 0.14f, 0.18f), 0.55f, 6.0f * uiScale);
+            hud.DrawText("MAP", mapX + 12.0f * uiScale,
+                         mapY + 10.0f * uiScale, 11.0f * uiScale,
+                         glm::vec3(0.72f, 0.82f, 0.92f));
+
+            const float minimapScale = 2.0f * uiScale;
+            const float mapLimit = mapSize * 0.5f - 14.0f * uiScale;
+            for (const auto& entry : remoteAvatars)
+            {
+                glm::vec2 offset(
+                    entry.second.position.x - player.position.x,
+                    entry.second.position.z - player.position.z);
+                if (glm::length(offset) > mapLimit / minimapScale)
+                    offset = glm::normalize(offset) * (mapLimit / minimapScale);
+                hud.Rect(mapCenterX + offset.x * minimapScale - 3.0f * uiScale,
+                         mapCenterY + offset.y * minimapScale - 3.0f * uiScale,
+                         6.0f * uiScale, 6.0f * uiScale,
+                         glm::vec3(0.95f, 0.42f, 0.38f), 1.0f, 3.0f * uiScale);
+            }
+            const float arrowSize = 8.0f * uiScale;
+            hud.DrawLine(glm::vec2(mapCenterX, mapCenterY - arrowSize),
+                         glm::vec2(mapCenterX - arrowSize * 0.5f,
+                                   mapCenterY + arrowSize * 0.5f),
+                         std::max(2.0f, 2.0f * uiScale),
+                         glm::vec3(0.35f, 0.70f, 1.0f));
+            hud.DrawLine(glm::vec2(mapCenterX, mapCenterY - arrowSize),
+                         glm::vec2(mapCenterX + arrowSize * 0.5f,
+                                   mapCenterY + arrowSize * 0.5f),
+                         std::max(2.0f, 2.0f * uiScale),
+                         glm::vec3(0.35f, 0.70f, 1.0f));
+            const glm::vec3 forward = player.camera.Forward();
+            const glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
+            for (const auto& entry : remoteAvatars)
+            {
+                const glm::vec3 delta = entry.second.position - player.position;
+                const float depth = glm::dot(delta, forward);
+                if (depth <= 2.0f || depth > 60.0f)
+                    continue;
+                const float horizontal = glm::dot(delta, right);
+                const float markerX = std::clamp(
+                    static_cast<float>(screenWidth) * 0.5f + horizontal * 8.0f * uiScale,
+                    70.0f * uiScale,
+                    static_cast<float>(screenWidth) - 70.0f * uiScale);
+                const float markerY = 68.0f * uiScale;
+                hud.Rect(markerX - 5.0f * uiScale, markerY - 5.0f * uiScale,
+                         10.0f * uiScale, 10.0f * uiScale,
+                         glm::vec3(0.95f, 0.42f, 0.38f), 0.95f, 5.0f * uiScale);
+                hud.DrawText(std::to_string(static_cast<int>(depth)) + "m",
+                             markerX - 12.0f * uiScale,
+                             markerY + 9.0f * uiScale, 11.0f * uiScale,
+                             glm::vec3(1.0f));
+            }
+
             if (combatState.IsDead())
             {
                 hud.Rect(0.0f, 0.0f, static_cast<float>(screenWidth),
