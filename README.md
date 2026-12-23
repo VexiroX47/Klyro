@@ -354,6 +354,18 @@ Configure a reverse proxy for HTTPS, then set `PUBLIC_BASE_URL` and update
 configuration, not a secret; protect changes to the default branch because
 clients trust that file when selecting where to send API requests.
 
+After a successful push to `main`, the C++ backend workflow publishes the image
+to GitHub Container Registry as
+`ghcr.io/klyrox101010/klyro-backend:latest` and
+`ghcr.io/klyrox101010/klyro-backend:sha-<commit>`. Pull the latest image with:
+
+```bash
+docker pull ghcr.io/klyrox101010/klyro-backend:latest
+```
+
+GitHub may create the package as private on first publish. Change the package's
+visibility in its GitHub Packages settings if it should be publicly pullable.
+
 When moving an existing Cloudflare D1 database, export it before removing the
 old deployment, import the export into the persistent SQLite volume before its
 first start, and verify the imported users and games. The startup migrations
