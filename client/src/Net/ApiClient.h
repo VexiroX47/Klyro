@@ -44,7 +44,8 @@ struct ApiResult
 class ApiClient
 {
 public:
-    ApiClient(std::string host, int port);
+    ApiClient(std::string host, int port, std::string configurationError = {});
+    static bool FetchServerUrlFromGitHub(std::string& serverUrl, std::string& error);
 
     ApiResult Login(const std::string& username, const std::string& password);
     ApiResult Signup(const std::string& username, const std::string& password,
@@ -108,6 +109,7 @@ private:
     void ParseUser(const nlohmann::json& data);
 
     std::string m_Host;
+    std::string m_ConfigurationError;
     int m_Port;
     bool m_SSL = false;
     std::string m_Token;

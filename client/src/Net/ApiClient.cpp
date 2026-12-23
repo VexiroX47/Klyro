@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <memory>
 #include <sstream>
+#include <cctype>
 
 namespace {
 
@@ -33,8 +34,8 @@ std::string EncodeQueryParameter(const std::string& value)
 
 }
 
-ApiClient::ApiClient(std::string host, int port)
-    : m_Host(std::move(host)), m_Port(port)
+ApiClient::ApiClient(std::string host, int port, std::string configurationError)
+    : m_Host(std::move(host)), m_ConfigurationError(std::move(configurationError)), m_Port(port)
 {
     if (m_Host.rfind("https://", 0) == 0) {
         m_SSL = true;
@@ -52,10 +53,80 @@ ApiClient::ApiClient(std::string host, int port)
     }
 }
 
+bool ApiClient::FetchServerUrlFromGitHub(std::string& serverUrl, std::string& error)
+{
+    httplib::SSLClient http("raw.githubusercontent.com", 443);
+    http.enable_server_certificate_verification(true);
+    http.set_connection_timeout(5, 0);
+    http.set_read_timeout(5, 0);
+    const auto response = http.Get(
+        "/klyrox101010/klyro/main/server-url.txt");
+    if (!response || response->status != 200)
+    {
+        error = "Could not fetch the API URL from the Klyro GitHub repository";
+        if (response)
+            error += " (HTTP " + std::to_string(response->status) + ")";
+        return false;
+    }
+
+    std::string value = response->body;
+    const auto first = value.find_first_not_of(" \t\r\n");
+    const auto last = value.find_last_not_of(" \t\r\n");
+    if (first == std::string::npos)
+    {
+        error = "The Klyro GitHub API URL file is empty";
+        return false;
+    }
+    value = value.substr(first, last - first + 1);
+    const size_t schemeEnd = value.find("://");
+    if (value.size() > 2048 || schemeEnd == std::string::npos ||
+        (value.compare(0, schemeEnd, "https") != 0 &&
+         value.compare(0, schemeEnd, "http") != 0))
+    {
+        error = "The Klyro GitHub API URL file contains an invalid URL";
+        return false;
+    }
+    const size_t authorityStart = schemeEnd + 3;
+    const size_t authorityEnd = value.find_first_of("/?#", authorityStart);
+    const std::string authority = value.substr(
+        authorityStart, authorityEnd == std::string::npos
+            ? std::string::npos : authorityEnd - authorityStart);
+    if (authority.empty() || authority.find('@') != std::string::npos ||
+        (authorityEnd != std::string::npos &&
+         value.substr(authorityEnd) != "/"))
+    {
+        error = "The Klyro GitHub API URL file must contain only an API origin";
+        return false;
+    }
+    if (value.compare(0, schemeEnd, "http") == 0 &&
+        authority != "127.0.0.1:8080" && authority != "localhost:8080" &&
+        authority != "[::1]:8080")
+    {
+        error = "The Klyro API URL must use HTTPS outside local development";
+        return false;
+    }
+    for (unsigned char ch : value)
+    {
+        if (std::isspace(ch) || ch < 0x20)
+        {
+            error = "The Klyro GitHub API URL file contains invalid characters";
+            return false;
+        }
+    }
+    serverUrl = std::move(value);
+    error.clear();
+    return true;
+}
+
 ApiResult ApiClient::Request(const char* method, const std::string& path,
                              const nlohmann::json& body, bool authenticated,
                              int connectionTimeoutMs, int readTimeoutMs)
 {
+    if (!m_ConfigurationError.empty())
+        return {false, 0, m_ConfigurationError, nlohmann::json::object()};
+    if (m_Host.empty())
+        return {false, 0, "The configured API URL is empty", nlohmann::json::object()};
+
     httplib::Headers headers;
     headers.emplace("Content-Type", "application/json");
     if (authenticated && !m_Token.empty())
@@ -65,6 +136,7 @@ ApiResult ApiClient::Request(const char* method, const std::string& path,
     httplib::Result result;
     if (m_SSL) {
         httplib::SSLClient http(m_Host, m_Port);
+        http.enable_server_certificate_verification(true);
         http.set_connection_timeout(connectionTimeoutMs / 1000,
                                     (connectionTimeoutMs % 1000) * 1000);
         http.set_read_timeout(readTimeoutMs / 1000,

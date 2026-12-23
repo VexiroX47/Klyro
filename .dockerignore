@@ -1,0 +1,6 @@
+.git
+.github
+build
+client
+installer
+server/tests

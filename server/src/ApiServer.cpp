@@ -1,0 +1,2061 @@
+#include "ApiServer.h"
+
+#include "Database.h"
+
+#include <httplib.h>
+#include <nlohmann/json.hpp>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
+#include <openssl/sha.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <mutex>
+#include <optional>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace
+{
+using Json = nlohmann::json;
+
+struct AuthUser
+{
+    std::int64_t id = 0;
+    std::string username;
+    std::string role;
+};
+
+std::string Now()
+{
+    using namespace std::chrono;
+    const auto now = system_clock::now();
+    const auto seconds = system_clock::to_time_t(now);
+    const auto millis = duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
+    std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &seconds);
+#else
+    gmtime_r(&seconds, &utc);
+#endif
+    std::ostringstream result;
+    result << std::put_time(&utc, "%Y-%m-%dT%H:%M:%S") << '.'
+           << std::setw(3) << std::setfill('0') << millis << 'Z';
+    return result.str();
+}
+
+std::string AfterSeconds(long long seconds)
+{
+    using namespace std::chrono;
+    const auto expiry = system_clock::now() +
+                        duration_cast<system_clock::duration>(std::chrono::seconds(seconds));
+    const auto time = system_clock::to_time_t(expiry);
+    std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &time);
+#else
+    gmtime_r(&time, &utc);
+#endif
+    std::ostringstream result;
+    result << std::put_time(&utc, "%Y-%m-%dT%H:%M:%S") << ".000Z";
+    return result.str();
+}
+
+std::string Hex(const unsigned char* bytes, size_t length)
+{
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string result(length * 2, '0');
+    for (size_t i = 0; i < length; ++i)
+    {
+        result[i * 2] = digits[bytes[i] >> 4];
+        result[i * 2 + 1] = digits[bytes[i] & 0x0f];
+    }
+    return result;
+}
+
+std::string RandomHex(size_t bytes = 32)
+{
+    std::vector<unsigned char> data(bytes);
+    if (RAND_bytes(data.data(), static_cast<int>(data.size())) != 1)
+        throw std::runtime_error("Cryptographic random generation failed");
+    return Hex(data.data(), data.size());
+}
+
+std::string Sha256(std::string_view value)
+{
+    std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+    SHA256(reinterpret_cast<const unsigned char*>(value.data()), value.size(), digest.data());
+    return Hex(digest.data(), digest.size());
+}
+
+std::string HmacSha256(std::string_view secret, std::string_view value)
+{
+    std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+    unsigned int length = 0;
+    if (!HMAC(EVP_sha256(), secret.data(), static_cast<int>(secret.size()),
+              reinterpret_cast<const unsigned char*>(value.data()), value.size(),
+              digest.data(), &length))
+        throw std::runtime_error("HMAC generation failed");
+    return Hex(digest.data(), length);
+}
+
+std::string PasswordHash(const std::string& password, const std::string& salt)
+{
+    std::array<unsigned char, 32> digest{};
+    if (PKCS5_PBKDF2_HMAC(password.data(), static_cast<int>(password.size()),
+                          reinterpret_cast<const unsigned char*>(salt.data()),
+                          static_cast<int>(salt.size()), 100000, EVP_sha256(),
+                          static_cast<int>(digest.size()), digest.data()) != 1)
+        throw std::runtime_error("Password hashing failed");
+    return "pbkdf2$100000$" + salt + "$" + Hex(digest.data(), digest.size());
+}
+
+bool VerifyPassword(const std::string& password, const std::string& salt,
+                    const std::string& stored)
+{
+    const std::string prefix = "pbkdf2$100000$" + salt + "$";
+    if (stored.rfind(prefix, 0) != 0)
+        return false;
+    const std::string candidate = PasswordHash(password, salt);
+    unsigned char difference = 0;
+    const size_t start = prefix.size();
+    if (candidate.size() - start != stored.size() - start)
+        return false;
+    for (size_t i = start; i < candidate.size(); ++i)
+        difference |= static_cast<unsigned char>(candidate[i] ^ stored[i]);
+    return difference == 0;
+}
+
+bool ValidText(const Json& value, size_t maxLength, bool allowEmpty = true,
+               bool singleLine = false)
+{
+    if (!value.is_string())
+        return false;
+    const std::string text = value.get<std::string>();
+    if (text.size() > maxLength || (!allowEmpty && text.empty()))
+        return false;
+    for (unsigned char ch : text)
+    {
+        if (ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t')
+            return false;
+        if (ch == 0x7f || (singleLine && (ch == '\n' || ch == '\r')))
+            return false;
+    }
+    return true;
+}
+
+bool ValidUsername(const Json& value)
+{
+    if (!value.is_string())
+        return false;
+    const std::string text = value.get<std::string>();
+    return text.size() >= 3 && text.size() <= 32 &&
+           std::all_of(text.begin(), text.end(), [](unsigned char ch)
+           {
+               return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                      (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+           });
+}
+
+bool ValidDisplayName(const Json& value)
+{
+    if (!ValidText(value, 50, false, true))
+        return false;
+    const std::string text = value.get<std::string>();
+    return text.find("\xe2\x80\xae") == std::string::npos &&
+           text.find("\xe2\x80\xad") == std::string::npos;
+}
+
+bool ValidUrl(const Json& value)
+{
+    if (value.is_null() || value == "")
+        return true;
+    if (!value.is_string())
+        return false;
+    const std::string text = value.get<std::string>();
+    return text.rfind("https://", 0) == 0 || text.rfind("http://", 0) == 0;
+}
+
+Json ReadBody(const httplib::Request& request)
+{
+    if (request.body.empty())
+        return Json::object();
+    Json body = Json::parse(request.body, nullptr, false);
+    return body.is_discarded() ? Json(nullptr) : body;
+}
+
+void Respond(httplib::Response& response, int status, const Json& body)
+{
+    response.status = status;
+    response.set_content(body.dump(), "application/json; charset=utf-8");
+}
+
+void Error(httplib::Response& response, int status, const std::string& message)
+{
+    Respond(response, status, {{"error", message}});
+}
+
+void Success(httplib::Response& response, const Json& body = Json::object(), int status = 200)
+{
+    Respond(response, status, body);
+}
+
+std::string ClientAddress(const httplib::Request& request)
+{
+    return request.remote_addr;
+}
+
+std::optional<AuthUser> Authenticate(Database& db, const httplib::Request& request)
+{
+    const std::string authorization = request.get_header_value("Authorization");
+    if (authorization.rfind("Bearer ", 0) != 0)
+        return std::nullopt;
+    const Json row = db.One(
+        "SELECT u.id, u.username, u.role FROM sessions s "
+        "JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
+        Sha256(authorization.substr(7)), Now());
+    if (row.is_null())
+        return std::nullopt;
+    return AuthUser{row.value("id", 0LL), row.value("username", ""),
+                    row.value("role", "user")};
+}
+
+bool RequireAuth(Database& db, const httplib::Request& request,
+                 httplib::Response& response, AuthUser& user)
+{
+    const auto auth = Authenticate(db, request);
+    if (!auth)
+    {
+        Error(response, 401, "Authentication required");
+        return false;
+    }
+    user = *auth;
+    return true;
+}
+
+bool IsAdmin(const AuthUser& user, httplib::Response& response)
+{
+    if (user.role == "admin")
+        return true;
+    Error(response, 403, "Admin access required");
+    return false;
+}
+
+bool RateLimit(Database& db, const std::string& key, int limit, int windowSeconds)
+{
+    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    const auto start = now - (now % windowSeconds);
+    const Json row = db.One("SELECT count, window_start FROM rate_limits WHERE key = ?", key);
+    if (row.is_null() || row.value("window_start", 0LL) != start)
+    {
+        db.Execute(
+            "INSERT INTO rate_limits(key, window_start, count) VALUES(?, ?, 1) "
+            "ON CONFLICT(key) DO UPDATE SET window_start = excluded.window_start, count = 1",
+            key, start);
+        return true;
+    }
+    if (row.value("count", 0LL) >= limit)
+        return false;
+    db.Execute("UPDATE rate_limits SET count = count + 1 WHERE key = ?", key);
+    return true;
+}
+
+void Audit(Database& db, std::int64_t actorId, const std::string& action,
+           const std::string& targetType, std::int64_t targetId,
+           const std::string& details = "")
+{
+    db.Execute("INSERT INTO audit_log(actor_id, action, target_type, target_id, details, created_at) "
+               "VALUES(?, ?, ?, ?, ?, ?)",
+               actorId, action, targetType, targetId, details, Now());
+}
+
+std::string ActiveSince()
+{
+    return AfterSeconds(-15);
+}
+
+Json GamePlayers(Database& db, std::int64_t gameId, const std::string& since)
+{
+    return db.Rows(
+        "SELECT gp.user_id AS userId, u.display_name AS displayName, "
+        "u.avatar_color AS avatarColor, gp.x, gp.y, gp.z, gp.yaw "
+        "FROM game_players gp JOIN users u ON u.id = gp.user_id "
+        "WHERE gp.game_id = ? AND gp.last_seen_at >= ? ORDER BY gp.user_id",
+        gameId, since);
+}
+
+bool IsRestricted(Database& db, std::int64_t userId, const std::string& action)
+{
+    return !db.One(
+        "SELECT 1 FROM moderation_actions WHERE target_user_id = ? AND action = ? "
+        "AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+        userId, action, Now()).is_null();
+}
+
+Json PublicUser(const Json& row)
+{
+    return {{"id", row.value("id", 0LL)},
+            {"username", row.value("username", "")},
+            {"displayName", row.value("display_name", "")},
+            {"bio", row.value("bio", "")},
+            {"createdAt", row.value("created_at", "")}};
+}
+
+Json PublicGame(const Json& row)
+{
+    return {{"id", row.value("id", 0LL)},
+            {"ownerId", row.value("owner_id", 0LL)},
+            {"name", row.value("name", "")},
+            {"description", row.value("description", "")},
+            {"genre", row.value("genre", "All")},
+            {"isPrivate", row.value("is_private", 0) != 0},
+            {"maxPlayers", row.value("max_players", 50)},
+            {"visits", row.value("visits", 0LL)},
+            {"playing", row.value("playing", 0LL)},
+            {"iconUrl", row.value("icon_url", "")},
+            {"placeUrl", row.value("place_url", "")},
+            {"createdAt", row.value("created_at", "")},
+            {"updatedAt", row.value("updated_at", "")}};
+}
+
+bool ValidVector(const Json& value, double minimum, double maximum)
+{
+    if (!value.is_array() || value.size() != 3)
+        return false;
+    for (const Json& component : value)
+    {
+        if (!component.is_number())
+            return false;
+        const double number = component.get<double>();
+        if (!std::isfinite(number) || number < minimum || number > maximum)
+            return false;
+    }
+    return true;
+}
+
+bool ValidProject(const Json& project)
+{
+    if (!project.is_object() || !project.contains("version") ||
+        !project["version"].is_number_integer() ||
+        project["version"].get<int>() != 1 ||
+        !ValidText(project.value("name", Json()), 80, false, true) ||
+        !ValidText(project.value("description", Json("")), 2000) ||
+        !ValidText(project.value("script", Json("")), 16384) ||
+        !project.contains("parts") || !project["parts"].is_array() ||
+        project["parts"].size() > 256)
+        return false;
+    std::set<std::string> names;
+    for (const Json& part : project["parts"])
+    {
+        if (!part.is_object() || !ValidText(part.value("name", Json()), 48, false, true) ||
+            !ValidVector(part.value("position", Json()), -10000, 10000) ||
+            !ValidVector(part.value("size", Json()), 0.05, 1000) ||
+            !ValidVector(part.value("rotation", Json()), -36000, 36000) ||
+            !ValidVector(part.value("color", Json()), 0, 1))
+            return false;
+        if (!names.insert(part["name"].get<std::string>()).second)
+            return false;
+    }
+    return true;
+}
+
+std::optional<std::int64_t> PathId(const std::string& path, const std::string& pattern)
+{
+    std::smatch match;
+    if (!std::regex_match(path, match, std::regex(pattern)))
+        return std::nullopt;
+    try { return std::stoll(match[1].str()); }
+    catch (...) { return std::nullopt; }
+}
+
+void HandleRequest(Database& db, const std::filesystem::path& assetDirectory,
+                   const std::string& publicBaseUrl, const std::string& deviceSecret,
+                   const httplib::Request& request, httplib::Response& response)
+{
+    const std::string& path = request.path;
+    const std::string& method = request.method;
+
+    if (method == "OPTIONS")
+    {
+        response.status = 204;
+        return;
+    }
+    if (method == "GET" && path == "/health")
+    {
+        Success(response, {{"status", "ok"}, {"service", "klyro-backend"},
+                           {"time", Now()}});
+        return;
+    }
+    if (method == "GET" && path == "/")
+    {
+        Success(response, {{"name", "Klyro Backend"}, {"version", "2.0.0"},
+                           {"docs", "/api/v1"}});
+        return;
+    }
+    if (method == "GET" && path == "/api/v1")
+    {
+        Success(response, {
+            {"auth", Json::array({"/api/v1/auth/signup", "/api/v1/auth/login",
+                                  "/api/v1/auth/logout"})},
+            {"users", "/api/v1/users"},
+            {"games", "/api/v1/games"},
+            {"gameRooms", {{"join", "/api/v1/games/:id/join"},
+                           {"sync", "/api/v1/games/:id/sync"},
+                           {"leave", "/api/v1/games/:id/leave"}}},
+            {"assets", "/api/v1/assets"},
+            {"assetUpload", "/api/v1/assets/:id/upload"},
+            {"friends", "/api/v1/friends"},
+            {"groups", "/api/v1/groups"},
+            {"messages", "/api/v1/messages"},
+            {"economy", "/api/v1/economy"},
+            {"moderation", "/api/v1/reports"},
+            {"antiCheat", "/api/v1/anticheat/events"},
+            {"antiCheatDevice", "/api/v1/anticheat/device-id"},
+            {"antiCheatDevices", "/api/v1/admin/anticheat/devices"},
+            {"sanctions", "/api/v1/moderation/me"}});
+        return;
+    }
+
+    if (method == "GET" && path.rfind("/assets/", 0) == 0)
+    {
+        const std::string key = path.substr(8);
+        if (key.empty() || key.find("..") != std::string::npos ||
+            key.find('\\') != std::string::npos)
+        {
+            Error(response, 404, "Asset not found");
+            return;
+        }
+        const auto root = std::filesystem::weakly_canonical(assetDirectory);
+        const auto file = std::filesystem::weakly_canonical(root / key);
+        const auto relative = file.lexically_relative(root);
+        if (relative.empty() || relative.generic_string().rfind("..", 0) == 0 ||
+            !std::filesystem::is_regular_file(file))
+        {
+            Error(response, 404, "Asset not found");
+            return;
+        }
+        std::ifstream input(file, std::ios::binary);
+        if (!input)
+        {
+            Error(response, 404, "Asset not found");
+            return;
+        }
+        const std::string body((std::istreambuf_iterator<char>(input)),
+                               std::istreambuf_iterator<char>());
+        response.set_content(body, "application/octet-stream");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/v1/auth/signup")
+    {
+        if (!RateLimit(db, "signup:" + ClientAddress(request), 5, 3600))
+        {
+            Error(response, 429, "Too many signup attempts");
+            return;
+        }
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("username") || !body.contains("password"))
+        {
+            Error(response, 400, "username and password are required");
+            return;
+        }
+        if (!ValidUsername(body["username"]))
+        {
+            Error(response, 400, "Invalid username");
+            return;
+        }
+        if (!body["password"].is_string() || body["password"].get<std::string>().size() < 8 ||
+            body["password"].get<std::string>().size() > 128)
+        {
+            Error(response, 400, "Password must be 8-128 characters");
+            return;
+        }
+        const Json displayName = body.value("displayName", body["username"]);
+        if (!ValidDisplayName(displayName))
+        {
+            Error(response, 400, "Invalid display name");
+            return;
+        }
+        const std::string salt = RandomHex(16);
+        try
+        {
+            db.Execute("INSERT INTO users(username, display_name, password_salt, password_hash, bio, created_at) "
+                       "VALUES(?, ?, ?, ?, '', ?)",
+                       body["username"].get<std::string>(), displayName.get<std::string>(),
+                       salt, PasswordHash(body["password"].get<std::string>(), salt), Now());
+        }
+        catch (const std::exception& exception)
+        {
+            if (std::string(exception.what()).find("UNIQUE") != std::string::npos)
+            {
+                Error(response, 409, "Username already exists");
+                return;
+            }
+            throw;
+        }
+        const Json row = db.One("SELECT id, username, display_name, bio, created_at "
+                                "FROM users WHERE username = ?",
+                                body["username"].get<std::string>());
+        Success(response, PublicUser(row), 201);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/v1/auth/login")
+    {
+        if (!RateLimit(db, "login:" + ClientAddress(request), 10, 60))
+        {
+            Error(response, 429, "Too many login attempts");
+            return;
+        }
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("username") || !body.contains("password") ||
+            !body["username"].is_string() || !body["password"].is_string())
+        {
+            Error(response, 400, "username and password are required");
+            return;
+        }
+        const Json user = db.One(
+            "SELECT id, username, display_name, bio, avatar_color, status, balance, role, "
+            "created_at, password_salt, password_hash FROM users WHERE username = ?",
+            body["username"].get<std::string>());
+        if (user.is_null() ||
+            !VerifyPassword(body["password"].get<std::string>(),
+                            user.value("password_salt", ""), user.value("password_hash", "")))
+        {
+            Error(response, 401, "Invalid credentials");
+            return;
+        }
+        const Json ban = db.One(
+            "SELECT reason, expires_at FROM moderation_actions WHERE target_user_id = ? "
+            "AND action = 'ban' AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT 1",
+            user["id"].get<std::int64_t>(), Now());
+        if (!ban.is_null())
+        {
+            Respond(response, 403, {{"error", "Account is banned"},
+                                    {"reason", ban.value("reason", "")},
+                                    {"expiresAt", ban["expires_at"]}});
+            return;
+        }
+        const std::string token = RandomHex();
+        const std::string now = Now();
+        db.Execute("DELETE FROM sessions WHERE expires_at <= ?", now);
+        db.Execute("INSERT INTO sessions(token_hash, user_id, expires_at, created_at) VALUES(?, ?, ?, ?)",
+                   Sha256(token), user["id"].get<std::int64_t>(), AfterSeconds(30LL * 86400), now);
+        db.Execute("UPDATE users SET status = 'online' WHERE id = ?", user["id"].get<std::int64_t>());
+        Audit(db, user["id"].get<std::int64_t>(), "login", "user",
+              user["id"].get<std::int64_t>());
+        Success(response, {{"id", user["id"]}, {"username", user["username"]},
+                           {"displayName", user["display_name"]}, {"bio", user["bio"]},
+                           {"avatarColor", user["avatar_color"]}, {"status", "online"},
+                           {"balance", user["balance"]}, {"role", user["role"]},
+                           {"createdAt", user["created_at"]}, {"token", token}});
+        return;
+    }
+
+    if (method == "POST" &&
+        (path == "/api/v1/auth/logout" || path == "/api/v1/auth/logout-all" ||
+         path == "/api/v1/auth/change-password"))
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (path == "/api/v1/auth/logout")
+        {
+            const std::string bearer = request.get_header_value("Authorization").substr(7);
+            db.Execute("DELETE FROM sessions WHERE token_hash = ?", Sha256(bearer));
+            db.Execute("UPDATE users SET status = 'offline' WHERE id = ?", auth.id);
+            Success(response, {{"message", "Logged out"}});
+            return;
+        }
+        if (path == "/api/v1/auth/logout-all")
+        {
+            db.Execute("DELETE FROM sessions WHERE user_id = ?", auth.id);
+            db.Execute("UPDATE users SET status = 'offline' WHERE id = ?", auth.id);
+            Success(response, {{"message", "Logged out everywhere"}});
+            return;
+        }
+
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("currentPassword") ||
+            !body.contains("newPassword") || !body["currentPassword"].is_string() ||
+            !body["newPassword"].is_string())
+        {
+            Error(response, 400, "currentPassword and newPassword are required");
+            return;
+        }
+        const std::string password = body["newPassword"].get<std::string>();
+        if (password.size() < 8 || password.size() > 128)
+        {
+            Error(response, 400, "Password must be 8-128 characters");
+            return;
+        }
+        const Json row = db.One("SELECT password_salt, password_hash FROM users WHERE id = ?", auth.id);
+        if (row.is_null() ||
+            !VerifyPassword(body["currentPassword"].get<std::string>(),
+                            row.value("password_salt", ""), row.value("password_hash", "")))
+        {
+            Error(response, 401, "Invalid credentials");
+            return;
+        }
+        const std::string salt = RandomHex(16);
+        db.Execute("UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?",
+                   salt, PasswordHash(password, salt), auth.id);
+        db.Execute("DELETE FROM sessions WHERE user_id = ?", auth.id);
+        Success(response, {{"message", "Password changed; please log in again"}});
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/users/me")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json row = db.One(
+            "SELECT id, username, display_name, bio, avatar_color, status, balance, role, created_at "
+            "FROM users WHERE id = ?", auth.id);
+        if (row.is_null())
+        {
+            Error(response, 404, "User not found");
+            return;
+        }
+        Success(response, {{"id", row["id"]}, {"username", row["username"]},
+                           {"displayName", row["display_name"]}, {"bio", row["bio"]},
+                           {"avatarColor", row["avatar_color"]}, {"status", row["status"]},
+                           {"balance", row["balance"]}, {"role", row["role"]},
+                           {"createdAt", row["created_at"]}});
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/users")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const std::string search = request.has_param("search")
+            ? request.get_param_value("search") : "";
+        const int limit = request.has_param("limit")
+            ? std::clamp(std::atoi(request.get_param_value("limit").c_str()), 1, 100) : 20;
+        Json users = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT id, username, display_name, bio, created_at FROM users "
+                 "WHERE username LIKE ? OR display_name LIKE ? LIMIT ?",
+                 "%" + search + "%", "%" + search + "%", limit))
+            users.push_back(PublicUser(row));
+        Success(response, {{"users", users}});
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/users/([0-9]+))");
+        id && (method == "GET" || method == "PATCH"))
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (method == "GET")
+        {
+            const Json row = db.One(
+                "SELECT id, username, display_name, bio, created_at FROM users WHERE id = ?", *id);
+            if (row.is_null()) Error(response, 404, "User not found");
+            else Success(response, PublicUser(row));
+            return;
+        }
+        if (auth.id != *id && auth.role != "admin")
+        {
+            Error(response, 403, "Cannot modify this user");
+            return;
+        }
+        const Json body = ReadBody(request);
+        if (!body.is_object())
+        {
+            Error(response, 400, "Invalid JSON");
+            return;
+        }
+        if (body.contains("avatarColor") &&
+            (!body["avatarColor"].is_string() ||
+             !std::set<std::string>{"blue", "purple", "green", "red"}.contains(
+                 body["avatarColor"].get<std::string>())))
+        {
+            Error(response, 400, "Invalid avatar color");
+            return;
+        }
+        if (body.contains("displayName"))
+        {
+            if (!ValidDisplayName(body["displayName"]))
+            {
+                Error(response, 400, "Invalid display name");
+                return;
+            }
+            db.Execute("UPDATE users SET display_name = ? WHERE id = ?",
+                       body["displayName"].get<std::string>(), *id);
+        }
+        if (body.contains("bio"))
+        {
+            if (!ValidText(body["bio"], 500))
+            {
+                Error(response, 400, "Bio must be at most 500 characters");
+                return;
+            }
+            db.Execute("UPDATE users SET bio = ? WHERE id = ?",
+                       body["bio"].get<std::string>(), *id);
+        }
+        if (body.contains("avatarColor"))
+            db.Execute("UPDATE users SET avatar_color = ? WHERE id = ?",
+                       body["avatarColor"].get<std::string>(), *id);
+        const Json row = db.One(
+            "SELECT id, username, display_name, bio, avatar_color, created_at FROM users WHERE id = ?", *id);
+        if (row.is_null()) Error(response, 404, "User not found");
+        else
+        {
+            Json result = PublicUser(row);
+            result["avatarColor"] = row["avatar_color"];
+            Success(response, result);
+        }
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/discovery")
+    {
+        const int limit = request.has_param("limit")
+            ? std::clamp(std::atoi(request.get_param_value("limit").c_str()), 1, 20) : 10;
+        Json featured = Json::array();
+        Json trending = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT g.id, g.owner_id, g.name, g.description, g.genre, g.visits, "
+                 "u.display_name AS creator_name FROM games g JOIN users u ON u.id = g.owner_id "
+                 "WHERE g.is_private = 0 AND g.is_featured = 1 ORDER BY g.visits DESC LIMIT ?", limit))
+            featured.push_back({{"id", row["id"]}, {"ownerId", row["owner_id"]},
+                                {"name", row["name"]}, {"description", row["description"]},
+                                {"genre", row["genre"]}, {"visits", row["visits"]},
+                                {"creatorName", row["creator_name"]}});
+        for (const Json& row : db.Rows(
+                 "SELECT g.id, g.owner_id, g.name, g.description, g.genre, g.visits, "
+                 "u.display_name AS creator_name, (SELECT COUNT(*) FROM game_visits gv "
+                 "WHERE gv.game_id = g.id AND gv.visited_at >= "
+                 "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')) AS weekly_visits "
+                 "FROM games g JOIN users u ON u.id = g.owner_id WHERE g.is_private = 0 "
+                 "ORDER BY weekly_visits DESC, g.visits DESC LIMIT ?", limit))
+            trending.push_back({{"id", row["id"]}, {"ownerId", row["owner_id"]},
+                                {"name", row["name"]}, {"description", row["description"]},
+                                {"genre", row["genre"]}, {"visits", row["visits"]},
+                                {"weeklyVisits", row["weekly_visits"]},
+                                {"creatorName", row["creator_name"]}});
+        Success(response, {{"featured", featured}, {"trending", trending}});
+        return;
+    }
+
+    if (path == "/api/v1/games" && method == "GET")
+    {
+        const std::string search = request.has_param("search")
+            ? request.get_param_value("search") : "";
+        const int limit = request.has_param("limit")
+            ? std::clamp(std::atoi(request.get_param_value("limit").c_str()), 1, 100) : 20;
+        const auto auth = Authenticate(db, request);
+        Json games = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, "
+                 "(SELECT COUNT(*) FROM game_players gp WHERE gp.game_id = games.id AND "
+                 "gp.last_seen_at >= ?) AS playing, "
+                 "(SELECT COALESCE(AVG(rating), 0) FROM game_ratings WHERE game_id = games.id) AS average_rating, "
+                 "(SELECT COUNT(*) FROM game_ratings WHERE game_id = games.id) AS rating_count, "
+                 "CASE WHEN ? > 0 THEN (SELECT COUNT(*) FROM game_favorites WHERE game_id = games.id AND user_id = ?) "
+                 "ELSE 0 END AS is_favorite, is_featured, "
+                 "(SELECT display_name FROM users WHERE users.id = games.owner_id) AS creator_name, "
+                 "(SELECT COUNT(*) FROM game_visits gv WHERE gv.game_id = games.id AND gv.visited_at >= "
+                 "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')) AS weekly_visits, "
+                 "icon_url, place_url, created_at, updated_at FROM games WHERE is_private = 0 AND name LIKE ? "
+                 "ORDER BY playing DESC, visits DESC LIMIT ?",
+                 ActiveSince(), auth ? auth->id : 0, auth ? auth->id : 0,
+                 "%" + search + "%", limit))
+        {
+            Json game = PublicGame(row);
+            game["averageRating"] = row.value("average_rating", 0.0);
+            game["ratingCount"] = row.value("rating_count", 0LL);
+            game["isFavorite"] = row.value("is_favorite", 0) != 0;
+            game["creatorName"] = row.value("creator_name", "");
+            game["isFeatured"] = row.value("is_featured", 0) != 0;
+            game["weeklyVisits"] = row.value("weekly_visits", 0LL);
+            games.push_back(std::move(game));
+        }
+        Success(response, {{"games", games}});
+        return;
+    }
+
+    if (method == "POST" && path == "/api/v1/games")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("name") ||
+            !ValidText(body["name"], 100, false, true) ||
+            !ValidText(body.value("description", Json("")), 2000))
+        {
+            Error(response, 400, "Invalid game fields");
+            return;
+        }
+        Json iconUrl = body.value("iconUrl", Json(""));
+        Json placeUrl = body.value("placeUrl", Json(""));
+        Json descriptionValue = body.value("description", Json(""));
+        if (iconUrl.is_null()) iconUrl = "";
+        if (placeUrl.is_null()) placeUrl = "";
+        if (descriptionValue.is_null()) descriptionValue = "";
+        const Json maxPlayersValue = body.value("maxPlayers", Json(50));
+        if (!ValidUrl(iconUrl) || !ValidUrl(placeUrl) ||
+            !maxPlayersValue.is_number_integer() ||
+            maxPlayersValue.get<std::int64_t>() < 1 ||
+            maxPlayersValue.get<std::int64_t>() > 200 ||
+            !ValidText(descriptionValue, 2000) ||
+            (body.contains("isPrivate") && !body["isPrivate"].is_boolean()) ||
+            (body.contains("genre") &&
+             !ValidText(body["genre"], 100, false, true)))
+        {
+            Error(response, 400, "Invalid game fields");
+            return;
+        }
+        const std::string now = Now();
+        const std::string description = descriptionValue.get<std::string>();
+        const std::string genre = body.value("genre", "All");
+        const bool isPrivate = body.value("isPrivate", false);
+        const int maxPlayers = maxPlayersValue.get<int>();
+        db.Execute("INSERT INTO games(owner_id, name, description, genre, is_private, max_players, "
+                   "icon_url, place_url, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   auth.id, body["name"].get<std::string>(), description, genre, isPrivate,
+                   maxPlayers, iconUrl.get<std::string>(), placeUrl.get<std::string>(), now, now);
+        const auto id = db.LastInsertId();
+        Success(response, {{"id", id}, {"ownerId", auth.id}, {"name", body["name"]},
+                           {"description", description}, {"genre", genre},
+                           {"isPrivate", isPrivate}, {"maxPlayers", maxPlayers},
+                           {"visits", 0}, {"playing", 0}, {"iconUrl", iconUrl},
+                           {"placeUrl", placeUrl}, {"createdAt", now}, {"updatedAt", now}}, 201);
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/games/([0-9]+)/rating)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("rating") ||
+            !body["rating"].is_number_integer() ||
+            body["rating"].get<int>() < 1 || body["rating"].get<int>() > 5)
+        {
+            Error(response, 400, "Rating must be an integer from 1 to 5");
+            return;
+        }
+        if (db.One("SELECT id FROM games WHERE id = ?", *id).is_null())
+        {
+            Error(response, 404, "Game not found");
+            return;
+        }
+        const int rating = body["rating"].get<int>();
+        db.Execute("INSERT INTO game_ratings(game_id, user_id, rating, updated_at) VALUES(?, ?, ?, ?) "
+                   "ON CONFLICT(game_id, user_id) DO UPDATE SET rating = excluded.rating, "
+                   "updated_at = excluded.updated_at",
+                   *id, auth.id, rating, Now());
+        const Json summary = db.One(
+            "SELECT COALESCE(AVG(rating), 0) AS average_rating, COUNT(*) AS rating_count "
+            "FROM game_ratings WHERE game_id = ?", *id);
+        Success(response, {{"gameId", *id}, {"rating", rating},
+                           {"averageRating", summary.value("average_rating", 0.0)},
+                           {"ratingCount", summary.value("rating_count", 0LL)}});
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/games/([0-9]+)/favorite)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (db.One("SELECT id FROM games WHERE id = ?", *id).is_null())
+        {
+            Error(response, 404, "Game not found");
+            return;
+        }
+        const bool exists = !db.One(
+            "SELECT 1 FROM game_favorites WHERE game_id = ? AND user_id = ?", *id, auth.id).is_null();
+        if (exists)
+            db.Execute("DELETE FROM game_favorites WHERE game_id = ? AND user_id = ?", *id, auth.id);
+        else
+            db.Execute("INSERT INTO game_favorites(game_id, user_id, created_at) VALUES(?, ?, ?)",
+                       *id, auth.id, Now());
+        Success(response, {{"gameId", *id}, {"isFavorite", !exists}});
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/games/([0-9]+)/project)");
+        id && (method == "GET" || method == "PUT"))
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json game = db.One("SELECT owner_id, is_private FROM games WHERE id = ?", *id);
+        if (game.is_null() ||
+            (game.value("is_private", 0) != 0 && game.value("owner_id", 0LL) != auth.id &&
+             auth.role != "admin"))
+        {
+            Error(response, 404, "Game not found");
+            return;
+        }
+        if (method == "GET")
+        {
+            const Json row = db.One(
+                "SELECT project_json, updated_at FROM game_projects WHERE game_id = ?", *id);
+            if (row.is_null())
+            {
+                Error(response, 404, "Game project not found");
+                return;
+            }
+            Json project = Json::parse(row.value("project_json", ""), nullptr, false);
+            if (project.is_discarded())
+            {
+                Error(response, 500, "Stored game project is invalid");
+                return;
+            }
+            Success(response, {{"project", project}, {"updatedAt", row["updated_at"]}});
+            return;
+        }
+        if (game.value("owner_id", 0LL) != auth.id && auth.role != "admin")
+        {
+            Error(response, 403, "Cannot edit this game");
+            return;
+        }
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("project") || !ValidProject(body["project"]))
+        {
+            Error(response, 400, "Invalid Studio project");
+            return;
+        }
+        const std::string project = body["project"].dump();
+        if (project.size() > 262144)
+        {
+            Error(response, 413, "Studio project exceeds the 256 KB limit");
+            return;
+        }
+        const std::string updatedAt = Now();
+        db.Execute("INSERT INTO game_projects(game_id, project_json, updated_at) VALUES(?, ?, ?) "
+                   "ON CONFLICT(game_id) DO UPDATE SET project_json = excluded.project_json, "
+                   "updated_at = excluded.updated_at",
+                   *id, project, updatedAt);
+        Success(response, {{"message", "Project saved"}, {"updatedAt", updatedAt}});
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/games/([0-9]+))");
+        id && (method == "GET" || method == "PATCH" || method == "DELETE"))
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json row = db.One(
+            "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, "
+            "playing, icon_url, place_url, created_at, updated_at FROM games WHERE id = ?", *id);
+        if (row.is_null() ||
+            (row.value("is_private", 0) != 0 && row.value("owner_id", 0LL) != auth.id &&
+             auth.role != "admin"))
+        {
+            Error(response, 404, "Game not found");
+            return;
+        }
+        if (method == "DELETE")
+        {
+            if (row.value("owner_id", 0LL) != auth.id && auth.role != "admin")
+            {
+                Error(response, 403, "Cannot delete this game");
+                return;
+            }
+            db.Execute("DELETE FROM games WHERE id = ?", *id);
+            Success(response, {{"message", "Game deleted"}});
+            return;
+        }
+        if (method == "PATCH")
+        {
+            if (row.value("owner_id", 0LL) != auth.id && auth.role != "admin")
+            {
+                Error(response, 403, "Cannot edit this game");
+                return;
+            }
+            const Json body = ReadBody(request);
+            const Json description = body.is_object()
+                ? body.value("description", Json("")) : Json();
+            if (!body.is_object() || !ValidText(body.value("name", Json()), 100, false, true) ||
+                !ValidText(description, 2000))
+            {
+                Error(response, 400, "Invalid game fields");
+                return;
+            }
+            const std::string updatedAt = Now();
+            db.Execute("UPDATE games SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+                       body["name"].get<std::string>(), description.get<std::string>(),
+                       updatedAt, *id);
+            Success(response, {{"message", "Game updated"}, {"updatedAt", updatedAt}});
+            return;
+        }
+        Success(response, PublicGame(row));
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/games/([0-9]+)/visit)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!RateLimit(db, "game_visit:" + std::to_string(auth.id), 60, 60))
+        {
+            Error(response, 429, "Too many visit requests");
+            return;
+        }
+        if (IsRestricted(db, auth.id, "game_restriction"))
+        {
+            Error(response, 403, "Game access is restricted");
+            return;
+        }
+        const Json game = db.One("SELECT owner_id, is_private FROM games WHERE id = ?", *id);
+        if (game.is_null() ||
+            (game.value("is_private", 0) != 0 && game.value("owner_id", 0LL) != auth.id))
+        {
+            Error(response, 404, "Game not found");
+            return;
+        }
+        const std::string now = Now();
+        db.Execute("INSERT INTO game_visits(user_id, game_id, visited_at) VALUES(?, ?, ?) "
+                   "ON CONFLICT(user_id, game_id) DO UPDATE SET visited_at = excluded.visited_at",
+                   auth.id, *id, now);
+        db.Execute("UPDATE games SET visits = visits + 1 WHERE id = ?", *id);
+        const Json server = db.One(
+            "SELECT id, address, port, max_players, player_count FROM game_servers "
+            "WHERE game_id = ? AND status = 'running' AND player_count < max_players "
+            "ORDER BY player_count DESC LIMIT 1", *id);
+        Json result = {{"gameId", *id}};
+        if (server.is_null())
+        {
+            result["server"] = nullptr;
+            result["message"] = "No available server";
+        }
+        else
+            result["server"] = {{"id", server["id"]}, {"address", server["address"]},
+                                {"port", server["port"]}, {"maxPlayers", server["max_players"]},
+                                {"playerCount", server["player_count"]}};
+        Success(response, result);
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/games/([0-9]+)/join)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!RateLimit(db, "game_join:" + std::to_string(auth.id), 30, 60))
+        {
+            Error(response, 429, "Too many game joins");
+            return;
+        }
+        if (IsRestricted(db, auth.id, "game_restriction"))
+        {
+            Error(response, 403, "Game access is restricted");
+            return;
+        }
+        const Json game = db.One("SELECT owner_id, is_private, max_players FROM games WHERE id = ?", *id);
+        if (game.is_null() ||
+            (game.value("is_private", 0) != 0 && game.value("owner_id", 0LL) != auth.id))
+        {
+            Error(response, 404, "Game not found");
+            return;
+        }
+        const std::string since = ActiveSince();
+        const std::string now = Now();
+        db.Execute("DELETE FROM game_players WHERE game_id = ? AND last_seen_at < ?", *id, since);
+        const int joined = db.Execute(
+            "INSERT INTO game_players(game_id, user_id, x, y, z, yaw, last_seen_at) "
+            "SELECT ?, ?, 0, 0, 9, 0, ? WHERE "
+            "EXISTS (SELECT 1 FROM game_players WHERE game_id = ? AND user_id = ?) OR "
+            "(SELECT COUNT(*) FROM game_players WHERE game_id = ? AND last_seen_at >= ?) < ? "
+            "ON CONFLICT(game_id, user_id) DO UPDATE SET x = 0, y = 0, z = 9, yaw = 0, "
+            "last_seen_at = excluded.last_seen_at",
+            *id, auth.id, now, *id, auth.id, *id, since, game.value("max_players", 50));
+        if (!joined)
+        {
+            Error(response, 409, "Game server is full");
+            return;
+        }
+        db.Execute("INSERT INTO game_visits(user_id, game_id, visited_at) VALUES(?, ?, ?) "
+                   "ON CONFLICT(user_id, game_id) DO UPDATE SET visited_at = excluded.visited_at",
+                   auth.id, *id, now);
+        db.Execute("UPDATE games SET visits = visits + 1 WHERE id = ?", *id);
+        const Json players = GamePlayers(db, *id, since);
+        Success(response, {{"gameId", *id},
+                           {"server", {{"id", *id},
+                                       {"maxPlayers", game.value("max_players", 50)},
+                                       {"playerCount", players.size()}}},
+                           {"players", players}});
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/games/([0-9]+)/sync)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!RateLimit(db, "game_sync:" + std::to_string(auth.id), 180, 60))
+        {
+            Error(response, 429, "Too many game updates");
+            return;
+        }
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("x") || !body.contains("y") ||
+            !body.contains("z") || !body.contains("yaw") ||
+            !body["x"].is_number() || !body["y"].is_number() ||
+            !body["z"].is_number() || !body["yaw"].is_number())
+        {
+            Error(response, 400, "Player position is required");
+            return;
+        }
+        const double x = body["x"].get<double>();
+        const double y = body["y"].get<double>();
+        const double z = body["z"].get<double>();
+        const double yaw = body["yaw"].get<double>();
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+            !std::isfinite(yaw) || std::abs(x) > 10000 || y < -100 ||
+            y > 1000 || std::abs(z) > 10000 || std::abs(yaw) > 7)
+        {
+            Error(response, 400, "Player position is out of range");
+            return;
+        }
+        if (IsRestricted(db, auth.id, "game_restriction"))
+        {
+            db.Execute("DELETE FROM game_players WHERE game_id = ? AND user_id = ?", *id, auth.id);
+            Error(response, 403, "Game access is restricted");
+            return;
+        }
+        const int changed = db.Execute(
+            "UPDATE game_players SET x = ?, y = ?, z = ?, yaw = ?, last_seen_at = ? "
+            "WHERE game_id = ? AND user_id = ?", x, y, z, yaw, Now(), *id, auth.id);
+        if (!changed)
+        {
+            Error(response, 409, "Join the game server before syncing");
+            return;
+        }
+        Success(response, {{"gameId", *id}, {"players", GamePlayers(db, *id, ActiveSince())}});
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/games/([0-9]+)/leave)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        db.Execute("DELETE FROM game_players WHERE game_id = ? AND user_id = ?", *id, auth.id);
+        Success(response, {{"gameId", *id}});
+        return;
+    }
+
+    if (path == "/api/v1/assets" && method == "GET")
+    {
+        Json assets = Json::array();
+        const std::string type = request.has_param("type")
+            ? request.get_param_value("type") : "";
+        const Json rows = type.empty()
+            ? db.Rows("SELECT id, creator_id, name, description, asset_type, content_url, "
+                      "price, state, created_at FROM assets WHERE state = 'approved' ORDER BY id DESC")
+            : db.Rows("SELECT id, creator_id, name, description, asset_type, content_url, "
+                      "price, state, created_at FROM assets WHERE state = 'approved' "
+                      "AND asset_type = ? ORDER BY id DESC", type);
+        for (const Json& row : rows)
+            assets.push_back({{"id", row["id"]}, {"creatorId", row["creator_id"]},
+                              {"name", row["name"]}, {"description", row["description"]},
+                              {"assetType", row["asset_type"]}, {"contentUrl", row["content_url"]},
+                              {"price", row["price"]}, {"state", row["state"]},
+                              {"createdAt", row["created_at"]}});
+        Success(response, {{"assets", assets}});
+        return;
+    }
+
+    if (path == "/api/v1/assets" && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !ValidText(body.value("name", Json()), 100, false, true) ||
+            !ValidText(body.value("assetType", Json()), 50, false, true))
+        {
+            Error(response, 400, "name and assetType are required");
+            return;
+        }
+        const Json description = body.value("description", Json(""));
+        const Json contentUrl = body.value("contentUrl", Json(""));
+        const Json priceValue = body.value("price", Json(0));
+        if (!ValidText(description, 2000) || !ValidUrl(contentUrl) ||
+            !priceValue.is_number_integer() || priceValue.get<long long>() < 0 ||
+            priceValue.get<long long>() > 100000000)
+        {
+            Error(response, 400, "Invalid asset fields");
+            return;
+        }
+        db.Execute("INSERT INTO assets(creator_id, name, description, asset_type, content_url, "
+                   "price, state, created_at) VALUES(?, ?, ?, ?, ?, ?, 'pending', ?)",
+                   auth.id, body["name"].get<std::string>(), description.get<std::string>(),
+                   body["assetType"].get<std::string>(), contentUrl.get<std::string>(),
+                   priceValue.get<long long>(), Now());
+        Success(response, {{"id", db.LastInsertId()}, {"state", "pending"}}, 201);
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/assets/([0-9]+)/upload)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!RateLimit(db, "asset_upload:" + std::to_string(auth.id), 20, 3600))
+        {
+            Error(response, 429, "Too many asset uploads");
+            return;
+        }
+        const Json asset = db.One("SELECT creator_id FROM assets WHERE id = ?", *id);
+        if (asset.is_null())
+        {
+            Error(response, 404, "Asset not found");
+            return;
+        }
+        if (asset.value("creator_id", 0LL) != auth.id && auth.role != "admin")
+        {
+            Error(response, 403, "Cannot modify this asset");
+            return;
+        }
+        const std::string key = "assets/" + std::to_string(*id) + "/" + RandomHex(16);
+        const auto destination = assetDirectory / key;
+        std::filesystem::create_directories(destination.parent_path());
+        std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+        if (!output || !output.write(request.body.data(),
+                                     static_cast<std::streamsize>(request.body.size())))
+            throw std::runtime_error("Could not save uploaded asset");
+        std::string base = publicBaseUrl;
+        while (!base.empty() && base.back() == '/')
+            base.pop_back();
+        const std::string contentUrl = base + "/assets/" + key;
+        db.Execute("UPDATE assets SET content_url = ? WHERE id = ?", contentUrl, *id);
+        Success(response, {{"id", *id}, {"contentUrl", contentUrl}});
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/assets/([0-9]+)/purchase)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json asset = db.One("SELECT price, state FROM assets WHERE id = ?", *id);
+        if (asset.is_null())
+        {
+            Error(response, 404, "Asset not found");
+            return;
+        }
+        if (asset.value("state", "") != "approved")
+        {
+            Error(response, 400, "Asset is not for sale");
+            return;
+        }
+        const Json user = db.One("SELECT balance FROM users WHERE id = ?", auth.id);
+        if (user.is_null())
+        {
+            Error(response, 404, "User not found");
+            return;
+        }
+        const auto price = asset.value("price", 0LL);
+        if (price > user.value("balance", 0LL))
+        {
+            Error(response, 402, "Insufficient balance");
+            return;
+        }
+        if (!db.One("SELECT 1 FROM inventory WHERE user_id = ? AND asset_id = ?", auth.id, *id).is_null())
+        {
+            Error(response, 409, "Asset already owned");
+            return;
+        }
+        db.Exec("BEGIN IMMEDIATE");
+        try
+        {
+            db.Execute("UPDATE users SET balance = balance - ? WHERE id = ?", price, auth.id);
+            db.Execute("INSERT INTO inventory(user_id, asset_id, acquired_at) VALUES(?, ?, ?)",
+                       auth.id, *id, Now());
+            db.Execute("INSERT INTO transactions(user_id, amount, kind, reference, created_at) "
+                       "VALUES(?, ?, 'purchase', ?, ?)", auth.id, -price,
+                       std::to_string(*id), Now());
+            db.Exec("COMMIT");
+        }
+        catch (...)
+        {
+            try { db.Exec("ROLLBACK"); } catch (...) {}
+            throw;
+        }
+        Success(response, {{"message", "Asset purchased"}});
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/inventory")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        Json assets = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT a.id, a.name, a.asset_type, a.content_url, a.price, i.acquired_at "
+                 "FROM inventory i JOIN assets a ON a.id = i.asset_id WHERE i.user_id = ?", auth.id))
+            assets.push_back({{"id", row["id"]}, {"name", row["name"]},
+                              {"assetType", row["asset_type"]}, {"contentUrl", row["content_url"]},
+                              {"price", row["price"]}, {"acquiredAt", row["acquired_at"]}});
+        Success(response, {{"assets", assets}});
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/friends/([0-9]+)(/accept)?)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const bool accept = path.ends_with("/accept");
+        if (accept)
+        {
+            const Json existing = db.One(
+                "SELECT requester_id FROM friendships WHERE requester_id = ? AND addressee_id = ?",
+                *id, auth.id);
+            if (existing.is_null())
+            {
+                Error(response, 404, "Friend request not found");
+                return;
+            }
+            db.Execute("UPDATE friendships SET status = 'accepted', updated_at = ? "
+                       "WHERE requester_id = ? AND addressee_id = ?", Now(), *id, auth.id);
+            Success(response, {{"status", "accepted"}});
+            return;
+        }
+        if (*id == auth.id)
+        {
+            Error(response, 400, "Cannot friend yourself");
+            return;
+        }
+        if (db.One("SELECT id FROM users WHERE id = ?", *id).is_null())
+        {
+            Error(response, 404, "User not found");
+            return;
+        }
+        const Json existing = db.One(
+            "SELECT status FROM friendships WHERE (requester_id = ? AND addressee_id = ?) "
+            "OR (requester_id = ? AND addressee_id = ?) LIMIT 1", auth.id, *id, *id, auth.id);
+        if (!existing.is_null())
+        {
+            Success(response, {{"status", existing["status"]}});
+            return;
+        }
+        const std::string now = Now();
+        db.Execute("INSERT INTO friendships(requester_id, addressee_id, status, created_at, updated_at) "
+                   "VALUES(?, ?, 'pending', ?, ?)", auth.id, *id, now, now);
+        Success(response, {{"status", "pending"}}, 201);
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/friends")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        Json friends = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT u.id, u.username, u.display_name, u.status FROM friendships f "
+                 "JOIN users u ON u.id = CASE WHEN f.requester_id = ? "
+                 "THEN f.addressee_id ELSE f.requester_id END "
+                 "WHERE (f.requester_id = ? OR f.addressee_id = ?) AND f.status = 'accepted'",
+                 auth.id, auth.id, auth.id))
+            friends.push_back({{"id", row["id"]}, {"username", row["username"]},
+                               {"displayName", row["display_name"]}, {"status", row["status"]}});
+        Success(response, {{"friends", friends}});
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/friends/requests")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        Json requests = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT u.id, u.username, u.display_name, f.created_at FROM friendships f "
+                 "JOIN users u ON u.id = f.requester_id WHERE f.addressee_id = ? "
+                 "AND f.status = 'pending' ORDER BY f.created_at", auth.id))
+            requests.push_back({{"id", row["id"]}, {"username", row["username"]},
+                                {"displayName", row["display_name"]},
+                                {"createdAt", row["created_at"]}});
+        Success(response, {{"requests", requests}});
+        return;
+    }
+
+    if (path == "/api/v1/groups" && method == "GET")
+    {
+        Json groups = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT id, owner_id, name, description, member_count, created_at "
+                 "FROM groups_table ORDER BY member_count DESC LIMIT 100"))
+            groups.push_back({{"id", row["id"]}, {"ownerId", row["owner_id"]},
+                              {"name", row["name"]}, {"description", row["description"]},
+                              {"memberCount", row["member_count"]},
+                              {"createdAt", row["created_at"]}});
+        Success(response, {{"groups", groups}});
+        return;
+    }
+
+    if (path == "/api/v1/groups" && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !ValidText(body.value("name", Json()), 100, false, true) ||
+            !ValidText(body.value("description", Json("")), 2000))
+        {
+            Error(response, 400, "Invalid group fields");
+            return;
+        }
+        const std::string now = Now();
+        try
+        {
+            db.Execute("INSERT INTO groups_table(owner_id, name, description, member_count, created_at) "
+                       "VALUES(?, ?, ?, 1, ?)", auth.id, body["name"].get<std::string>(),
+                       body.value("description", std::string()), now);
+            const auto groupId = db.LastInsertId();
+            db.Execute("INSERT INTO group_members(group_id, user_id, role, joined_at) "
+                       "VALUES(?, ?, 'owner', ?)", groupId, auth.id, now);
+            Success(response, {{"id", groupId}, {"name", body["name"]}}, 201);
+        }
+        catch (const std::exception& exception)
+        {
+            if (std::string(exception.what()).find("UNIQUE") == std::string::npos)
+                throw;
+            Error(response, 409, "Group name already exists");
+        }
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/groups/([0-9]+)/join)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (db.One("SELECT id FROM groups_table WHERE id = ?", *id).is_null())
+        {
+            Error(response, 404, "Group not found");
+            return;
+        }
+        if (!db.One("SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
+                    *id, auth.id).is_null())
+        {
+            Success(response, {{"message", "Already a member"}});
+            return;
+        }
+        db.Execute("INSERT INTO group_members(group_id, user_id, role, joined_at) "
+                   "VALUES(?, ?, 'member', ?)", *id, auth.id, Now());
+        db.Execute("UPDATE groups_table SET member_count = member_count + 1 WHERE id = ?", *id);
+        Success(response, {{"message", "Joined group"}});
+        return;
+    }
+
+    if (path == "/api/v1/messages" && (method == "GET" || method == "POST"))
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (method == "POST")
+        {
+            if (IsRestricted(db, auth.id, "chat_restriction"))
+            {
+                Error(response, 403, "Chat access is restricted");
+                return;
+            }
+            if (!RateLimit(db, "message:" + std::to_string(auth.id), 30, 60))
+            {
+                Error(response, 429, "Too many messages");
+                return;
+            }
+            const Json body = ReadBody(request);
+            if (!body.is_object() || !ValidText(body.value("body", Json()), 4000, false))
+            {
+                Error(response, 400, "body is required");
+                return;
+            }
+            const std::string channel = body.value("channel", "global");
+            if (channel.size() > 100 ||
+                (channel != "global" && channel != "direct" &&
+                 channel.rfind("group:", 0) != 0 && channel.rfind("proximity:", 0) != 0))
+            {
+                Error(response, 400, "Invalid channel");
+                return;
+            }
+            Json recipient = nullptr;
+            if (body.contains("recipientId") && !body["recipientId"].is_null())
+            {
+                if (!body["recipientId"].is_number_integer() ||
+                    body["recipientId"].get<long long>() <= 0)
+                {
+                    Error(response, 400, "Invalid recipientId");
+                    return;
+                }
+                const auto recipientId = body["recipientId"].get<long long>();
+                if (db.One("SELECT id FROM users WHERE id = ?", recipientId).is_null())
+                {
+                    Error(response, 404, "Recipient not found");
+                    return;
+                }
+                if (recipientId == auth.id || channel != "direct")
+                {
+                    Error(response, 400, "Direct messages require recipientId and channel=direct");
+                    return;
+                }
+                recipient = recipientId;
+            }
+            else if (channel == "direct")
+            {
+                Error(response, 400, "recipientId is required");
+                return;
+            }
+            if (channel.rfind("group:", 0) == 0)
+            {
+                const auto groupId = std::strtoll(channel.c_str() + 6, nullptr, 10);
+                if (!groupId || db.One("SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
+                                       groupId, auth.id).is_null())
+                {
+                    Error(response, 403, "Not a group member");
+                    return;
+                }
+            }
+            if (channel.rfind("proximity:", 0) == 0)
+            {
+                const auto gameId = std::strtoll(channel.c_str() + 10, nullptr, 10);
+                if (gameId <= 0 || db.One(
+                        "SELECT 1 FROM game_players WHERE game_id = ? AND user_id = ? "
+                        "AND last_seen_at >= ?", gameId, auth.id, ActiveSince()).is_null())
+                {
+                    Error(response, 403, "Join the game server before using proximity chat");
+                    return;
+                }
+            }
+            const std::string createdAt = Now();
+            db.Execute("INSERT INTO messages(sender_id, recipient_id, channel, body, created_at) "
+                       "VALUES(?, ?, ?, ?, ?)", auth.id,
+                       recipient.is_null() ? SqlValue(nullptr) : ToSqlValue(recipient.get<long long>()),
+                       channel, body["body"].get<std::string>(), createdAt);
+            Success(response, {{"id", db.LastInsertId()}, {"createdAt", createdAt}}, 201);
+            return;
+        }
+        const std::string channel = request.has_param("channel")
+            ? request.get_param_value("channel") : "global";
+        if (channel != "global" && channel != "direct" &&
+            channel.rfind("group:", 0) != 0 && channel.rfind("proximity:", 0) != 0)
+        {
+            Error(response, 400, "Invalid channel");
+            return;
+        }
+        if (channel.rfind("group:", 0) == 0)
+        {
+            const auto groupId = std::strtoll(channel.c_str() + 6, nullptr, 10);
+            if (db.One("SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
+                       groupId, auth.id).is_null())
+            {
+                Error(response, 403, "Not a group member");
+                return;
+            }
+        }
+        Json messages = Json::array();
+        if (channel.rfind("proximity:", 0) == 0)
+        {
+            const auto gameId = std::strtoll(channel.c_str() + 10, nullptr, 10);
+            const Json receiver = db.One(
+                "SELECT x, y, z FROM game_players WHERE game_id = ? AND user_id = ? "
+                "AND last_seen_at >= ?", gameId, auth.id, ActiveSince());
+            if (gameId <= 0 || receiver.is_null())
+            {
+                Error(response, 403, "Join the game server before using proximity chat");
+                return;
+            }
+            for (const Json& row : db.Rows(
+                     "SELECT m.id, m.sender_id, u.display_name AS sender_name, m.recipient_id, "
+                     "m.channel, m.body, m.created_at, gp.x, gp.y, gp.z FROM messages m "
+                     "JOIN users u ON u.id = m.sender_id LEFT JOIN game_players gp "
+                     "ON gp.game_id = ? AND gp.user_id = m.sender_id "
+                     "WHERE m.channel = ? ORDER BY m.id DESC LIMIT 100", gameId, channel))
+            {
+                if (row["x"].is_null() || row["y"].is_null() || row["z"].is_null())
+                    continue;
+                const double dx = row["x"].get<double>() - receiver["x"].get<double>();
+                const double dy = row["y"].get<double>() - receiver["y"].get<double>();
+                const double dz = row["z"].get<double>() - receiver["z"].get<double>();
+                if (std::sqrt(dx * dx + dy * dy + dz * dz) <= 30.0)
+                    messages.push_back({{"id", row["id"]}, {"senderId", row["sender_id"]},
+                                        {"senderName", row["sender_name"]},
+                                        {"recipientId", row["recipient_id"]},
+                                        {"channel", row["channel"]}, {"body", row["body"]},
+                                        {"createdAt", row["created_at"]}});
+            }
+            std::reverse(messages.begin(), messages.end());
+        }
+        else
+        {
+            for (const Json& row : db.Rows(
+                     "SELECT m.id, m.sender_id, u.username AS sender_name, m.recipient_id, "
+                     "m.channel, m.body, m.created_at FROM messages m JOIN users u "
+                     "ON u.id = m.sender_id WHERE m.channel = ? AND "
+                     "(m.recipient_id IS NULL OR m.recipient_id = ? OR m.sender_id = ?) "
+                     "ORDER BY m.id DESC LIMIT 100", channel, auth.id, auth.id))
+                messages.push_back({{"id", row["id"]}, {"senderId", row["sender_id"]},
+                                    {"senderName", row["sender_name"]},
+                                    {"recipientId", row["recipient_id"]},
+                                    {"channel", row["channel"]}, {"body", row["body"]},
+                                    {"createdAt", row["created_at"]}});
+            std::reverse(messages.begin(), messages.end());
+        }
+        Success(response, {{"messages", messages}});
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/economy")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        const Json user = db.One("SELECT balance FROM users WHERE id = ?", auth.id);
+        Json transactions = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT id, amount, kind, reference, created_at FROM transactions "
+                 "WHERE user_id = ? ORDER BY id DESC LIMIT 100", auth.id))
+            transactions.push_back({{"id", row["id"]}, {"amount", row["amount"]},
+                                    {"kind", row["kind"]}, {"reference", row["reference"]},
+                                    {"createdAt", row["created_at"]}});
+        Success(response, {{"balance", user.value("balance", 0LL)},
+                           {"transactions", transactions}});
+        return;
+    }
+
+    if (method == "POST" && path == "/api/v1/anticheat/events")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!RateLimit(db, "anticheat_event:" + std::to_string(auth.id), 20, 60))
+        {
+            Error(response, 429, "Too many anti-cheat events");
+            return;
+        }
+        const Json body = ReadBody(request);
+        const std::set<std::string> eventTypes{
+            "debugger_detected", "process_integrity_failed", "client_tampering",
+            "suspicious_movement", "other"};
+        if (!body.is_object() || !body.contains("eventType") ||
+            !body["eventType"].is_string() ||
+            !eventTypes.contains(body["eventType"].get<std::string>()) ||
+            !ValidText(body.value("details", Json("")), 1000))
+        {
+            Error(response, 400, "Invalid anti-cheat event");
+            return;
+        }
+        SqlValue gameId = nullptr;
+        if (body.contains("gameId") && !body["gameId"].is_null())
+        {
+            if (!body["gameId"].is_number_integer() || body["gameId"].get<long long>() <= 0)
+            {
+                Error(response, 400, "Invalid gameId");
+                return;
+            }
+            const auto value = body["gameId"].get<long long>();
+            if (db.One("SELECT id FROM games WHERE id = ?", value).is_null())
+            {
+                Error(response, 404, "Game not found");
+                return;
+            }
+            gameId = static_cast<std::int64_t>(value);
+        }
+        db.Execute("INSERT INTO anticheat_events(user_id, event_type, details, game_id, created_at) "
+                   "VALUES(?, ?, ?, ?, ?)", auth.id,
+                   body["eventType"].get<std::string>(),
+                   body.value("details", std::string()), gameId, Now());
+        Success(response, {{"id", db.LastInsertId()}, {"status", "open"}}, 201);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/v1/anticheat/device-id")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (deviceSecret.size() < 32 || deviceSecret.size() > 4096)
+        {
+            Error(response, 503, "Device identifier reporting is not configured");
+            return;
+        }
+        if (!RateLimit(db, "device_report:" + std::to_string(auth.id), 24, 86400))
+        {
+            Error(response, 429, "Too many device identifier reports");
+            return;
+        }
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !ValidText(body.value("hardwareId", Json()), 256, false))
+        {
+            Error(response, 400, "Invalid device identifier");
+            return;
+        }
+        const std::string now = Now();
+        db.Execute("INSERT INTO anticheat_device_ids(user_id, device_hash, first_seen_at, last_seen_at) "
+                   "VALUES(?, ?, ?, ?) ON CONFLICT(user_id, device_hash) "
+                   "DO UPDATE SET last_seen_at = excluded.last_seen_at",
+                   auth.id, HmacSha256(deviceSecret, body["hardwareId"].get<std::string>()),
+                   now, now);
+        Success(response, {{"status", "recorded"}}, 201);
+        return;
+    }
+
+    if (method == "GET" &&
+        (path == "/api/v1/admin/anticheat/devices" ||
+         path == "/api/v1/admin/anticheat/events"))
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!IsAdmin(auth, response))
+            return;
+        if (path == "/api/v1/admin/anticheat/devices")
+        {
+            Json devices = Json::array();
+            for (const Json& row : db.Rows(
+                     "SELECT d.id, d.user_id, u.username, d.device_hash, d.first_seen_at, d.last_seen_at "
+                     "FROM anticheat_device_ids d JOIN users u ON u.id = d.user_id "
+                     "ORDER BY d.last_seen_at DESC LIMIT 100"))
+                devices.push_back({{"id", row["id"]}, {"userId", row["user_id"]},
+                                   {"username", row["username"]}, {"deviceHash", row["device_hash"]},
+                                   {"firstSeenAt", row["first_seen_at"]},
+                                   {"lastSeenAt", row["last_seen_at"]}});
+            Success(response, {{"devices", devices}});
+        }
+        else
+        {
+            Json events = Json::array();
+            for (const Json& row : db.Rows(
+                     "SELECT e.id, e.user_id, u.username, e.event_type, e.details, e.game_id, "
+                     "e.status, e.reviewed_by, e.reviewed_at, e.created_at "
+                     "FROM anticheat_events e JOIN users u ON u.id = e.user_id "
+                     "ORDER BY CASE e.status WHEN 'open' THEN 0 ELSE 1 END, e.id DESC LIMIT 100"))
+                events.push_back({{"id", row["id"]}, {"userId", row["user_id"]},
+                                  {"username", row["username"]}, {"eventType", row["event_type"]},
+                                  {"details", row["details"]}, {"gameId", row["game_id"]},
+                                  {"status", row["status"]}, {"reviewedBy", row["reviewed_by"]},
+                                  {"reviewedAt", row["reviewed_at"]},
+                                  {"createdAt", row["created_at"]}});
+            Success(response, {{"events", events}});
+        }
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/admin/anticheat/events/([0-9]+)/review)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!IsAdmin(auth, response))
+            return;
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("status") || !body["status"].is_string() ||
+            (body["status"] != "confirmed" && body["status"] != "dismissed"))
+        {
+            Error(response, 400, "status must be confirmed or dismissed");
+            return;
+        }
+        const std::string status = body["status"].get<std::string>();
+        const std::string reviewedAt = Now();
+        const int changed = db.Execute(
+            "UPDATE anticheat_events SET status = ?, reviewed_by = ?, reviewed_at = ? "
+            "WHERE id = ? AND status = 'open'", status, auth.id, reviewedAt, *id);
+        if (!changed)
+        {
+            Error(response, 404, "Open anti-cheat event not found");
+            return;
+        }
+        Audit(db, auth.id, "anticheat_event_" + status, "anticheat_event", *id);
+        Success(response, {{"status", status}, {"reviewedAt", reviewedAt}});
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/admin/moderation/actions")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!IsAdmin(auth, response))
+            return;
+        Json actions = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT a.id, a.target_user_id, target.username AS target_username, "
+                 "a.actor_id, actor.username AS actor_username, a.action, a.reason, "
+                 "a.expires_at, a.revoked_at, a.created_at FROM moderation_actions a "
+                 "JOIN users target ON target.id = a.target_user_id "
+                 "JOIN users actor ON actor.id = a.actor_id ORDER BY a.id DESC LIMIT 100"))
+            actions.push_back({{"id", row["id"]}, {"targetUserId", row["target_user_id"]},
+                               {"targetUsername", row["target_username"]},
+                               {"actorId", row["actor_id"]},
+                               {"actorUsername", row["actor_username"]},
+                               {"action", row["action"]}, {"reason", row["reason"]},
+                               {"expiresAt", row["expires_at"]}, {"revokedAt", row["revoked_at"]},
+                               {"createdAt", row["created_at"]}});
+        Success(response, {{"actions", actions}});
+        return;
+    }
+
+    if (method == "POST" && path == "/api/v1/admin/moderation/actions")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!IsAdmin(auth, response))
+            return;
+        const Json body = ReadBody(request);
+        const std::set<std::string> types{"warning", "chat_restriction", "game_restriction", "ban"};
+        if (!body.is_object() || !body.contains("targetUserId") ||
+            !body["targetUserId"].is_number_integer() ||
+            body["targetUserId"].get<long long>() <= 0 ||
+            !body.contains("action") || !body["action"].is_string() ||
+            !types.contains(body["action"].get<std::string>()) ||
+            !ValidText(body.value("reason", Json()), 500, false) ||
+            (body.contains("durationHours") && !body["durationHours"].is_null() &&
+             (!body["durationHours"].is_number_integer() ||
+              body["durationHours"].get<int>() < 1 || body["durationHours"].get<int>() > 8760)))
+        {
+            Error(response, 400, "Invalid moderation action");
+            return;
+        }
+        const auto targetId = body["targetUserId"].get<std::int64_t>();
+        const std::string action = body["action"].get<std::string>();
+        const std::string reason = body["reason"].get<std::string>();
+        if (targetId == auth.id)
+        {
+            Error(response, 400, "Cannot moderate your own account");
+            return;
+        }
+        if (db.One("SELECT id FROM users WHERE id = ?", targetId).is_null())
+        {
+            Error(response, 404, "User not found");
+            return;
+        }
+        const std::string createdAt = Now();
+        SqlValue expiresAt = nullptr;
+        if (body.contains("durationHours") && !body["durationHours"].is_null())
+            expiresAt = AfterSeconds(static_cast<long long>(body["durationHours"].get<int>()) * 3600);
+        db.Execute("INSERT INTO moderation_actions(target_user_id, actor_id, action, reason, "
+                   "expires_at, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+                   targetId, auth.id, action, reason, expiresAt, createdAt);
+        const auto actionId = db.LastInsertId();
+        if (action == "ban")
+        {
+            db.Execute("DELETE FROM sessions WHERE user_id = ?", targetId);
+            db.Execute("UPDATE users SET status = 'offline' WHERE id = ?", targetId);
+        }
+        Audit(db, auth.id, "moderation_" + action, "user", targetId, reason);
+        const Json expiry = std::holds_alternative<std::nullptr_t>(expiresAt)
+            ? Json(nullptr) : Json(std::get<std::string>(expiresAt));
+        Success(response, {{"id", actionId}, {"targetUserId", targetId},
+                           {"action", action}, {"reason", reason},
+                           {"expiresAt", expiry}, {"createdAt", createdAt}}, 201);
+        return;
+    }
+
+    if (const auto id = PathId(path, R"(/api/v1/admin/moderation/actions/([0-9]+)/revoke)");
+        id && method == "POST")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!IsAdmin(auth, response))
+            return;
+        const std::string revokedAt = Now();
+        if (!db.Execute(
+                "UPDATE moderation_actions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL "
+                "AND (expires_at IS NULL OR expires_at > ?)", revokedAt, *id, revokedAt))
+        {
+            Error(response, 404, "Active moderation action not found");
+            return;
+        }
+        Audit(db, auth.id, "revoke_moderation_action", "moderation_action", *id);
+        Success(response, {{"status", "revoked"}, {"revokedAt", revokedAt}});
+        return;
+    }
+
+    if (method == "POST" && path == "/api/v1/reports")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!RateLimit(db, "report:" + std::to_string(auth.id), 5, 3600))
+        {
+            Error(response, 429, "Too many reports");
+            return;
+        }
+        const Json body = ReadBody(request);
+        const std::set<std::string> targetTypes{"user", "game", "asset", "message"};
+        if (!body.is_object() || !body.contains("targetType") ||
+            !body["targetType"].is_string() ||
+            !targetTypes.contains(body["targetType"].get<std::string>()) ||
+            !body.contains("targetId") || !body["targetId"].is_number_integer() ||
+            body["targetId"].get<long long>() <= 0 ||
+            !ValidText(body.value("reason", Json()), 1000, false))
+        {
+            Error(response, 400, "Invalid report");
+            return;
+        }
+        const std::string targetType = body["targetType"].get<std::string>();
+        const auto targetId = body["targetId"].get<std::int64_t>();
+        if (!db.One("SELECT id FROM reports WHERE reporter_id = ? AND target_type = ? AND target_id = ?",
+                    auth.id, targetType, targetId).is_null())
+        {
+            Error(response, 409, "Report already submitted");
+            return;
+        }
+        db.Execute("INSERT INTO reports(reporter_id, target_type, target_id, reason, status, created_at) "
+                   "VALUES(?, ?, ?, ?, 'open', ?)", auth.id, targetType, targetId,
+                   body["reason"].get<std::string>(), Now());
+        Success(response, {{"id", db.LastInsertId()}, {"status", "open"}}, 201);
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/admin/reports")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!IsAdmin(auth, response))
+            return;
+        Json reports = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT id, reporter_id, target_type, target_id, reason, status, created_at "
+                 "FROM reports ORDER BY id DESC"))
+            reports.push_back({{"id", row["id"]}, {"reporterId", row["reporter_id"]},
+                               {"targetType", row["target_type"]}, {"targetId", row["target_id"]},
+                               {"reason", row["reason"]}, {"status", row["status"]},
+                               {"createdAt", row["created_at"]}});
+        Success(response, {{"reports", reports}});
+        return;
+    }
+
+    if (method == "POST" && path == "/api/v1/admin/reports/resolve")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        if (!IsAdmin(auth, response))
+            return;
+        const Json body = ReadBody(request);
+        if (!body.is_object() || !body.contains("id") || !body["id"].is_number_integer())
+        {
+            Error(response, 400, "id is required");
+            return;
+        }
+        const auto id = body["id"].get<std::int64_t>();
+        if (!db.Execute("UPDATE reports SET status = 'resolved' WHERE id = ?", id))
+        {
+            Error(response, 404, "Report not found");
+            return;
+        }
+        Audit(db, auth.id, "resolve_report", "report", id);
+        Success(response, {{"status", "resolved"}});
+        return;
+    }
+
+    if (method == "GET" && path == "/api/v1/moderation/me")
+    {
+        AuthUser auth;
+        if (!RequireAuth(db, request, response, auth))
+            return;
+        Json actions = Json::array();
+        for (const Json& row : db.Rows(
+                 "SELECT id, action, reason, expires_at, created_at FROM moderation_actions "
+                 "WHERE target_user_id = ? AND revoked_at IS NULL "
+                 "AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC", auth.id, Now()))
+            actions.push_back({{"id", row["id"]}, {"action", row["action"]},
+                               {"reason", row["reason"]}, {"expiresAt", row["expires_at"]},
+                               {"createdAt", row["created_at"]}});
+        Success(response, {{"actions", actions}});
+        return;
+    }
+
+    Error(response, 404, "Not found");
+}
+}
+
+int RunApiServer(const std::string& host, int port,
+                 const std::filesystem::path& databasePath,
+                 const std::filesystem::path& migrationDirectory,
+                 const std::filesystem::path& assetDirectory,
+                 const std::string& publicBaseUrl,
+                 const std::string& deviceIdHmacSecret)
+{
+    std::filesystem::create_directories(assetDirectory);
+    Database database(databasePath);
+    database.Migrate(migrationDirectory);
+
+    httplib::Server server;
+    server.set_payload_max_length(20 * 1024 * 1024);
+    server.set_default_headers({
+        {"Access-Control-Allow-Origin", "*"},
+        {"Access-Control-Allow-Headers", "Authorization, Content-Type"},
+        {"Access-Control-Allow-Methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS"},
+    });
+
+    std::mutex databaseMutex;
+    const auto dispatch = [&](const httplib::Request& request, httplib::Response& response)
+    {
+        std::lock_guard<std::mutex> lock(databaseMutex);
+        try
+        {
+            HandleRequest(database, assetDirectory, publicBaseUrl, deviceIdHmacSecret,
+                          request, response);
+        }
+        catch (const std::exception& exception)
+        {
+            std::cerr << request.method << ' ' << request.path << ": "
+                      << exception.what() << '\n';
+            Error(response, 500, "Internal server error");
+        }
+    };
+
+    server.Get(R"(/.*)", dispatch);
+    server.Post(R"(/.*)", dispatch);
+    server.Patch(R"(/.*)", dispatch);
+    server.Put(R"(/.*)", dispatch);
+    server.Delete(R"(/.*)", dispatch);
+    server.Options(R"(/.*)", dispatch);
+    server.new_task_queue = [] { return new httplib::ThreadPool(8); };
+
+    std::cout << "Klyro C++ API listening on " << host << ':' << port << '\n';
+    if (!server.listen(host.c_str(), port))
+    {
+        std::cerr << "Could not bind API server on " << host << ':' << port << '\n';
+        return 1;
+    }
+    return 0;
+}

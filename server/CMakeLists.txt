@@ -1,31 +1,22 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.20)
 project(KlyroBackend LANGUAGES CXX)
 
-if(MSVC)
-    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/std:c++latest>")
-else()
-    set(CMAKE_CXX_STANDARD 26)
-    set(CMAKE_CXX_STANDARD_REQUIRED ON)
-    set(CMAKE_CXX_EXTENSIONS OFF)
-endif()
-
-add_compile_options(
-    -Wall
-    -Wextra
-    -Wpedantic
-    -Werror=return-type
-    -D_FORTIFY_SOURCE=2
-    -fstack-protector-strong
-    -fPIE
-)
-add_link_options(-pie -Wl,-z,relro,-z,now)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(nlohmann_json REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(HTTPLIB REQUIRED IMPORTED_TARGET cpp-httplib)
 
-add_executable(klyro-backend src/main.cpp)
+add_executable(klyro-backend
+    src/main.cpp
+    src/ApiServer.cpp
+    src/Database.cpp
+)
 target_include_directories(klyro-backend PRIVATE src)
 target_link_libraries(klyro-backend
     PRIVATE
@@ -33,5 +24,27 @@ target_link_libraries(klyro-backend
     SQLite::SQLite3
     OpenSSL::Crypto
     Threads::Threads
-    cpp-httplib
+    PkgConfig::HTTPLIB
 )
+
+if(UNIX)
+    target_compile_options(klyro-backend PRIVATE
+        -Wall -Wextra -Wpedantic -Werror=return-type
+        -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE
+    )
+    target_link_options(klyro-backend PRIVATE -pie -Wl,-z,relro,-z,now)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME backend-help COMMAND klyro-backend --help)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME backend-multiplayer-smoke
+            COMMAND Python3::Interpreter
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/multiplayer_smoke.py"
+                "$<TARGET_FILE:klyro-backend>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/migrations"
+        )
+    endif()
+endif()

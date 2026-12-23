@@ -5,6 +5,15 @@
 #include <iostream>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
+
 Window::Window(int width, int height, const char* title)
 {
     if (!glfwInit())
@@ -27,6 +36,15 @@ Window::Window(int width, int height, const char* title)
         m_OwnsGlfw = false;
         return;
     }
+
+#ifdef _WIN32
+    HWND nativeHandle = glfwGetWin32Window(m_Handle);
+    LONG_PTR style = GetWindowLongPtrW(nativeHandle, GWL_STYLE);
+    style &= ~static_cast<LONG_PTR>(WS_CAPTION);
+    SetWindowLongPtrW(nativeHandle, GWL_STYLE, style);
+    SetWindowPos(nativeHandle, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+#endif
 
     glfwMakeContextCurrent(m_Handle);
     glfwSwapInterval(1);
@@ -89,6 +107,68 @@ bool Window::ShouldClose() const { return !m_Handle || glfwWindowShouldClose(m_H
 void Window::Close() { if (m_Handle) glfwSetWindowShouldClose(m_Handle, GLFW_TRUE); }
 void Window::SwapBuffers() { glfwSwapBuffers(m_Handle); }
 void Window::PollEvents() { glfwPollEvents(); }
+
+bool Window::HandleChromeInput(float x, float y, bool pressed, bool down,
+                               int width, int height)
+{
+#ifdef _WIN32
+    const float scale = static_cast<float>(height) / 720.0f;
+    const float barHeight = 38.0f * scale;
+    if (y < 0.0f || y >= barHeight)
+        return false;
+
+    if (!down)
+        return true;
+
+    const float buttonWidth = 46.0f * scale;
+    const float buttonMinX = static_cast<float>(width) - buttonWidth * 3.0f;
+    const float buttonMaxX = static_cast<float>(width) - buttonWidth * 2.0f;
+    const float buttonCloseX = static_cast<float>(width) - buttonWidth;
+    if (pressed)
+    {
+        if (x >= buttonCloseX)
+        {
+            Close();
+        }
+        else if (x >= buttonMaxX)
+        {
+            HWND nativeHandle = glfwGetWin32Window(m_Handle);
+            ShowWindow(nativeHandle, IsZoomed(nativeHandle) ? SW_RESTORE : SW_MAXIMIZE);
+        }
+        else if (x >= buttonMinX)
+        {
+            ShowWindow(glfwGetWin32Window(m_Handle), SW_MINIMIZE);
+        }
+        else
+        {
+            const unsigned long long now = GetTickCount64();
+            if (m_LastChromeClick != 0 &&
+                now - m_LastChromeClick <= GetDoubleClickTime())
+            {
+                HWND nativeHandle = glfwGetWin32Window(m_Handle);
+                ShowWindow(nativeHandle, IsZoomed(nativeHandle) ? SW_RESTORE : SW_MAXIMIZE);
+                m_LastChromeClick = 0;
+            }
+            else
+            {
+                m_LastChromeClick = now;
+                HWND nativeHandle = glfwGetWin32Window(m_Handle);
+                ReleaseCapture();
+                SendMessageW(nativeHandle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            }
+        }
+    }
+    return true;
+#else
+    (void)x;
+    (void)y;
+    (void)pressed;
+    (void)down;
+    (void)width;
+    (void)height;
+    return false;
+#endif
+}
 
 bool Window::IsKeyDown(int key) const
 {
