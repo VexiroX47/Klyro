@@ -37,5 +37,5 @@ ENV KLYRO_HOST=0.0.0.0 \
 EXPOSE 8080
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD-SHELL curl --fail --silent "http://127.0.0.1:${PORT:-8080}/health" || exit 1
+    CMD curl --fail --silent "http://127.0.0.1:${PORT:-8080}/health" || exit 1
 ENTRYPOINT ["/app/klyro-backend"]
