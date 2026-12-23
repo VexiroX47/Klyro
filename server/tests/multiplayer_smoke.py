@@ -65,6 +65,12 @@ with tempfile.TemporaryDirectory(prefix="klyro-backend-test-") as data_dir:
             assert response.headers.get_content_type() == "text/html", response.headers
             assert "<title>Klyro | Play and create worlds</title>" in page
 
+        with urllib.request.urlopen(base + "/compare", timeout=3) as response:
+            page = response.read().decode()
+            assert response.headers.get_content_type() == "text/html", response.headers
+            assert "<title>Roblox vs Klyro | Feature comparison</title>" in page
+            assert "Klyro today" in page
+
         for username in ("first_player", "second_player"):
             status, _ = request(
                 base, "/api/v1/auth/signup", "POST",
