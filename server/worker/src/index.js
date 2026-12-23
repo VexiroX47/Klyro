@@ -470,6 +470,47 @@ export default {
       return row ? success({ ...publicUser(row), avatarColor: row.avatar_color }) : error(404, "User not found");
     }
 
+    if (path === "/api/v1/discovery" && method === "GET") {
+      const limit = Math.min(20, Math.max(1, Number(url.searchParams.get("limit") || 10)));
+      const featured = await env.DB.prepare(
+        "SELECT g.id, g.owner_id, g.name, g.description, g.genre, g.visits, " +
+        "u.display_name AS creator_name " +
+        "FROM games g JOIN users u ON u.id = g.owner_id " +
+        "WHERE g.is_private = 0 AND g.is_featured = 1 " +
+        "ORDER BY g.visits DESC LIMIT ?",
+      ).bind(limit).all();
+      const trending = await env.DB.prepare(
+        "SELECT g.id, g.owner_id, g.name, g.description, g.genre, g.visits, " +
+        "u.display_name AS creator_name, " +
+        "(SELECT COUNT(*) FROM game_visits gv " +
+        " WHERE gv.game_id = g.id AND gv.visited_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')) AS weekly_visits " +
+        "FROM games g JOIN users u ON u.id = g.owner_id " +
+        "WHERE g.is_private = 0 " +
+        "ORDER BY weekly_visits DESC, g.visits DESC LIMIT ?",
+      ).bind(limit).all();
+      return success({
+        featured: featured.results.map((row) => ({
+          id: row.id,
+          ownerId: row.owner_id,
+          name: row.name,
+          description: row.description,
+          genre: row.genre,
+          visits: row.visits,
+          creatorName: row.creator_name,
+        })),
+        trending: trending.results.map((row) => ({
+          id: row.id,
+          ownerId: row.owner_id,
+          name: row.name,
+          description: row.description,
+          genre: row.genre,
+          visits: row.visits,
+          weeklyVisits: row.weekly_visits,
+          creatorName: row.creator_name,
+        })),
+      });
+    }
+
     if (path === "/api/v1/games" && (method === "GET" || method === "POST")) {
       if (method === "GET") {
         const search = url.searchParams.get("search") || "";
@@ -482,6 +523,10 @@ export default {
           "(SELECT COALESCE(AVG(rating), 0) FROM game_ratings WHERE game_id = games.id) AS average_rating, " +
           "(SELECT COUNT(*) FROM game_ratings WHERE game_id = games.id) AS rating_count, " +
           "CASE WHEN ? > 0 THEN (SELECT COUNT(*) FROM game_favorites WHERE game_id = games.id AND user_id = ?) ELSE 0 END AS is_favorite, " +
+          "is_featured, " +
+          "(SELECT display_name FROM users WHERE users.id = games.owner_id) AS creator_name, " +
+          "(SELECT COUNT(*) FROM game_visits gv WHERE gv.game_id = games.id " +
+          "AND gv.visited_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')) AS weekly_visits, " +
           "icon_url, place_url, created_at, updated_at FROM games " +
           "WHERE is_private = 0 AND name LIKE ? ORDER BY playing DESC, visits DESC LIMIT ?",
         ).bind(auth ? auth.id : 0, auth ? auth.id : 0, `%${search}%`, limit).all();
@@ -492,6 +537,9 @@ export default {
           averageRating: Number(row.average_rating || 0),
           ratingCount: row.rating_count || 0,
           isFavorite: !!row.is_favorite,
+          creatorName: row.creator_name || "",
+          isFeatured: !!row.is_featured,
+          weeklyVisits: row.weekly_visits || 0,
           placeUrl: row.place_url, createdAt: row.created_at, updatedAt: row.updated_at,
         })) });
       }
