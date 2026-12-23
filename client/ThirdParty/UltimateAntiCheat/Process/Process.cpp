@@ -294,18 +294,29 @@ std::list<DWORD> Process::GetProcessIdsByName(__in const std::wstring& procName)
         return {};
 
     std::list<DWORD> pids;
-    PROCESSENTRY32 entry;
+    PROCESSENTRY32 entry{};
     entry.dwSize = sizeof(PROCESSENTRY32);
-    DWORD pid = 0;
-
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, NULL);
+    if (snapshot == INVALID_HANDLE_VALUE)
+    {
+        Logger::logf(Err, "CreateToolhelp32Snapshot failed @ Process::GetProcessIdsByName: %lu",
+            GetLastError());
+        return {};
+    }
 
     if (Process32First(snapshot, &entry) == TRUE)
     {
-        while (Process32Next(snapshot, &entry) == TRUE)
-            if (wcscmp(entry.szExeFile, procName.c_str()) == 0)
+        do
+        {
+            if (CompareStringOrdinal(entry.szExeFile, -1, procName.c_str(), -1, TRUE)
+                == CSTR_EQUAL)
                 pids.push_back(entry.th32ProcessID);
-
+        } while (Process32Next(snapshot, &entry) == TRUE);
+    }
+    else
+    {
+        Logger::logf(Err, "Process32First failed @ Process::GetProcessIdsByName: %lu",
+            GetLastError());
     }
 
     CloseHandle(snapshot);
