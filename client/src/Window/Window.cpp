@@ -10,6 +10,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <dwmapi.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 #endif
@@ -44,6 +45,12 @@ Window::Window(int width, int height, const char* title)
     SetWindowLongPtrW(nativeHandle, GWL_STYLE, style);
     SetWindowPos(nativeHandle, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    const COLORREF noBorder = DWMWA_COLOR_NONE;
+    const HRESULT borderResult = DwmSetWindowAttribute(
+        nativeHandle, DWMWA_BORDER_COLOR, &noBorder, sizeof(noBorder));
+    if (FAILED(borderResult))
+        std::cerr << "Failed to hide the Windows window border (HRESULT 0x"
+                  << std::hex << borderResult << std::dec << ")\n";
 #endif
 
     glfwMakeContextCurrent(m_Handle);

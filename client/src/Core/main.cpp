@@ -134,6 +134,65 @@ static std::string ResolveAssetDir()
     return {};
 }
 
+#ifdef _WIN32
+static void DrawWindowChrome(Hud& hud, const glm::vec2& mousePosition,
+                             int screenWidth, int screenHeight)
+{
+    const float chromeScale = static_cast<float>(screenHeight) / 720.0f;
+    const float chromeHeight = 38.0f * chromeScale;
+    const float chromeButtonWidth = 46.0f * chromeScale;
+    const float chromeWidth = static_cast<float>(screenWidth);
+    const glm::vec3 chromeBackground(0.055f, 0.065f, 0.085f);
+    const glm::vec3 chromeText(0.88f, 0.91f, 0.96f);
+    hud.Rect(0.0f, 0.0f, chromeWidth, chromeHeight, chromeBackground);
+    hud.Rect(14.0f * chromeScale, 10.0f * chromeScale,
+             18.0f * chromeScale, 18.0f * chromeScale,
+             glm::vec3(0.22f, 0.48f, 0.92f), 1.0f, 4.0f * chromeScale);
+    hud.DrawTextCentered("K", 23.0f * chromeScale, 13.0f * chromeScale,
+                         11.0f * chromeScale, glm::vec3(1.0f));
+    hud.DrawText("KLYRO", 42.0f * chromeScale, 12.0f * chromeScale,
+                 14.0f * chromeScale, chromeText);
+
+    const float minimizeX = chromeWidth - chromeButtonWidth * 3.0f;
+    const float maximizeX = chromeWidth - chromeButtonWidth * 2.0f;
+    const float closeX = chromeWidth - chromeButtonWidth;
+    const bool maximizeHovered = mousePosition.x >= maximizeX &&
+                                 mousePosition.x < closeX &&
+                                 mousePosition.y < chromeHeight;
+    const bool closeHovered = mousePosition.x >= closeX &&
+                              mousePosition.x < chromeWidth &&
+                              mousePosition.y < chromeHeight;
+    if (mousePosition.x >= minimizeX && mousePosition.x < maximizeX &&
+        mousePosition.y < chromeHeight)
+        hud.Rect(minimizeX, 0.0f, chromeButtonWidth, chromeHeight,
+                 glm::vec3(0.15f, 0.17f, 0.21f));
+    if (maximizeHovered)
+        hud.Rect(maximizeX, 0.0f, chromeButtonWidth, chromeHeight,
+                 glm::vec3(0.15f, 0.17f, 0.21f));
+    if (closeHovered)
+        hud.Rect(closeX, 0.0f, chromeButtonWidth, chromeHeight,
+                 glm::vec3(0.78f, 0.20f, 0.23f));
+    const float controlCenterY = chromeHeight * 0.5f;
+    hud.DrawLine(glm::vec2(minimizeX + 17.0f * chromeScale, controlCenterY),
+                 glm::vec2(minimizeX + 29.0f * chromeScale, controlCenterY),
+                 1.5f * chromeScale, chromeText);
+    hud.Rect(maximizeX + 18.0f * chromeScale, controlCenterY - 6.0f * chromeScale,
+             12.0f * chromeScale, 12.0f * chromeScale, chromeText, 1.0f);
+    hud.Rect(maximizeX + 20.0f * chromeScale, controlCenterY - 4.0f * chromeScale,
+             8.0f * chromeScale, 8.0f * chromeScale, chromeBackground, 1.0f);
+    hud.DrawLine(glm::vec2(closeX + 18.0f * chromeScale,
+                           controlCenterY - 6.0f * chromeScale),
+                 glm::vec2(closeX + 28.0f * chromeScale,
+                           controlCenterY + 6.0f * chromeScale),
+                 1.5f * chromeScale, chromeText);
+    hud.DrawLine(glm::vec2(closeX + 28.0f * chromeScale,
+                           controlCenterY - 6.0f * chromeScale),
+                 glm::vec2(closeX + 18.0f * chromeScale,
+                           controlCenterY + 6.0f * chromeScale),
+                 1.5f * chromeScale, chromeText);
+}
+#endif
+
 static int RunApp()
 {
     // The window must be created first (and so destroyed last)
@@ -1412,19 +1471,30 @@ static int RunApp()
                     pageStatusIsError = true;
                 }
             }
+#ifdef _WIN32
+            hud.Begin(screenWidth, screenHeight);
+            DrawWindowChrome(hud, mousePosition, screenWidth, screenHeight);
+            hud.End();
+#endif
             window.SwapBuffers();
             continue;
         }
 
         // --- In-game UI layout (everything scales with the window height) ---
         const float ui = static_cast<float>(screenHeight) / 720.0f;
+#ifdef _WIN32
+        const float chromeHeight = 38.0f * ui;
+#else
+        const float chromeHeight = 0.0f;
+#endif
         const float btnSize = 42.0f * ui;
         const float btnGap = 8.0f * ui;
-        const float btnY = 12.0f * ui;
+        const float btnY = chromeHeight + 12.0f * ui;
         const float menuBtnX = 12.0f * ui;
         const float chatBtnX = menuBtnX + btnSize + btnGap;
 
-        const float menuNavHeight = 54.0f * ui;
+        const float menuContentNavHeight = 54.0f * ui;
+        const float menuNavHeight = chromeHeight + menuContentNavHeight;
         const float menuMargin = 18.0f * ui;
         const float menuInviteY = menuNavHeight + 16.0f * ui;
         const float menuInviteHeight = 42.0f * ui;
@@ -1579,7 +1649,8 @@ static int RunApp()
             {
                 const float menuTabWidth =
                     static_cast<float>(screenWidth) / 6.0f;
-                if (mousePosition.y <= menuNavHeight)
+                if (mousePosition.y >= chromeHeight &&
+                    mousePosition.y <= menuNavHeight)
                 {
                     menuTab = std::clamp(
                         static_cast<int>(mousePosition.x / menuTabWidth), 0, 5);
@@ -2345,7 +2416,7 @@ static int RunApp()
             mousePressed = false;
         }
 
-        const float topbarHeight = 66.0f * ui;
+        const float topbarHeight = chromeHeight + 66.0f * ui;
         const float sidebarWidth = std::min(
             236.0f * ui, static_cast<float>(screenWidth) * 0.28f);
         const float contentMargin = 26.0f * ui;
@@ -2541,7 +2612,8 @@ static int RunApp()
 
         if (!authScreen && homeScreen && mousePressed)
         {
-            if (mousePosition.y >= 12.0f * ui && mousePosition.y <= 54.0f * ui)
+            if (mousePosition.y >= chromeHeight + 12.0f * ui &&
+                mousePosition.y <= chromeHeight + 54.0f * ui)
             {
                 if (mousePosition.x >= avatarButtonX &&
                     mousePosition.x <= avatarButtonX + 40.0f * ui)
@@ -3706,7 +3778,7 @@ static int RunApp()
                     }
                     hud.DrawTextCentered(
                         menuTabs[i], tabX + menuTabWidth * 0.5f,
-                        (menuNavHeight - 14.0f * ui) * 0.5f,
+                        chromeHeight + (menuContentNavHeight - 14.0f * ui) * 0.5f,
                         14.0f * ui,
                         i == menuTab ? glm::vec3(0.95f) : glm::vec3(0.60f));
                 }
@@ -4209,11 +4281,11 @@ static int RunApp()
             hud.Rect(0.0f, topbarHeight - 1.0f, static_cast<float>(screenWidth),
                      1.0f, glm::vec3(0.12f, 0.15f, 0.20f));
 
-            hud.Panel(18.0f * ui, 11.0f * ui, 42.0f * ui, 42.0f * ui,
+            hud.Panel(18.0f * ui, chromeHeight + 11.0f * ui, 42.0f * ui, 42.0f * ui,
                       glm::vec3(0.23f, 0.38f, 0.72f), 10.0f * ui);
-            hud.DrawTextCentered("K", 39.0f * ui, 19.0f * ui, 23.0f * ui,
+            hud.DrawTextCentered("K", 39.0f * ui, chromeHeight + 19.0f * ui, 23.0f * ui,
                                  glm::vec3(1.0f));
-            hud.DrawText("KLYRO", 70.0f * ui, 19.0f * ui, 22.0f * ui,
+            hud.DrawText("KLYRO", 70.0f * ui, chromeHeight + 19.0f * ui, 22.0f * ui,
                          glm::vec3(0.94f, 0.96f, 1.0f));
 
             const float searchX = sidebarWidth + 26.0f * ui;
@@ -4222,20 +4294,20 @@ static int RunApp()
                 std::min(460.0f * ui,
                          static_cast<float>(screenWidth) - searchX -
                              154.0f * ui));
-            hud.Panel(searchX, 13.0f * ui, searchWidth, 38.0f * ui,
+            hud.Panel(searchX, chromeHeight + 13.0f * ui, searchWidth, 38.0f * ui,
                       glm::vec3(0.08f, 0.105f, 0.15f), 9.0f * ui);
             hud.DrawText("Search games, creators, and more", searchX + 14.0f * ui,
-                         25.0f * ui, 13.0f * ui, glm::vec3(0.50f, 0.56f, 0.66f));
+                         chromeHeight + 25.0f * ui, 13.0f * ui, glm::vec3(0.50f, 0.56f, 0.66f));
 
-            hud.Panel(notificationButtonX, 13.0f * ui, 36.0f * ui, 38.0f * ui,
+            hud.Panel(notificationButtonX, chromeHeight + 13.0f * ui, 36.0f * ui, 38.0f * ui,
                       glm::vec3(0.08f, 0.105f, 0.15f), 9.0f * ui);
             hud.DrawTextCentered("!", notificationButtonX + 18.0f * ui,
-                                 23.0f * ui, 17.0f * ui,
+                                 chromeHeight + 23.0f * ui, 17.0f * ui,
                                  glm::vec3(0.72f, 0.78f, 0.88f));
-            hud.Panel(avatarButtonX, 12.0f * ui, 40.0f * ui, 40.0f * ui,
+            hud.Panel(avatarButtonX, chromeHeight + 12.0f * ui, 40.0f * ui, 40.0f * ui,
                       glm::vec3(0.23f, 0.38f, 0.72f), 20.0f * ui);
             hud.DrawTextCentered("U", avatarButtonX + 20.0f * ui,
-                                 23.0f * ui, 15.0f * ui, glm::vec3(1.0f));
+                                 chromeHeight + 23.0f * ui, 15.0f * ui, glm::vec3(1.0f));
 
             hud.Rect(0.0f, topbarHeight, sidebarWidth,
                      static_cast<float>(screenHeight) - topbarHeight,
@@ -5392,58 +5464,7 @@ static int RunApp()
 #endif
 
 #ifdef _WIN32
-        const float chromeScale = static_cast<float>(screenHeight) / 720.0f;
-        const float chromeHeight = 38.0f * chromeScale;
-        const float chromeButtonWidth = 46.0f * chromeScale;
-        const float chromeWidth = static_cast<float>(screenWidth);
-        const glm::vec3 chromeBackground(0.055f, 0.065f, 0.085f);
-        const glm::vec3 chromeText(0.88f, 0.91f, 0.96f);
-        hud.Rect(0.0f, 0.0f, chromeWidth, chromeHeight, chromeBackground);
-        hud.Rect(14.0f * chromeScale, 10.0f * chromeScale,
-                 18.0f * chromeScale, 18.0f * chromeScale,
-                 glm::vec3(0.22f, 0.48f, 0.92f), 1.0f, 4.0f * chromeScale);
-        hud.DrawTextCentered("K", 23.0f * chromeScale, 13.0f * chromeScale,
-                             11.0f * chromeScale, glm::vec3(1.0f));
-        hud.DrawText("KLYRO", 42.0f * chromeScale, 12.0f * chromeScale,
-                     14.0f * chromeScale, chromeText);
-
-        const float minimizeX = chromeWidth - chromeButtonWidth * 3.0f;
-        const float maximizeX = chromeWidth - chromeButtonWidth * 2.0f;
-        const float closeX = chromeWidth - chromeButtonWidth;
-        const bool maximizeHovered = mousePosition.x >= maximizeX &&
-                                     mousePosition.x < closeX &&
-                                     mousePosition.y < chromeHeight;
-        const bool closeHovered = mousePosition.x >= closeX &&
-                                  mousePosition.x < chromeWidth &&
-                                  mousePosition.y < chromeHeight;
-        if (mousePosition.x >= minimizeX && mousePosition.x < maximizeX &&
-            mousePosition.y < chromeHeight)
-            hud.Rect(minimizeX, 0.0f, chromeButtonWidth, chromeHeight,
-                     glm::vec3(0.15f, 0.17f, 0.21f));
-        if (maximizeHovered)
-            hud.Rect(maximizeX, 0.0f, chromeButtonWidth, chromeHeight,
-                     glm::vec3(0.15f, 0.17f, 0.21f));
-        if (closeHovered)
-            hud.Rect(closeX, 0.0f, chromeButtonWidth, chromeHeight,
-                     glm::vec3(0.78f, 0.20f, 0.23f));
-        const float controlCenterY = chromeHeight * 0.5f;
-        hud.DrawLine(glm::vec2(minimizeX + 17.0f * chromeScale, controlCenterY),
-                     glm::vec2(minimizeX + 29.0f * chromeScale, controlCenterY),
-                     1.5f * chromeScale, chromeText);
-        hud.Rect(maximizeX + 18.0f * chromeScale, controlCenterY - 6.0f * chromeScale,
-                 12.0f * chromeScale, 12.0f * chromeScale, chromeText, 1.0f);
-        hud.Rect(maximizeX + 20.0f * chromeScale, controlCenterY - 4.0f * chromeScale,
-                 8.0f * chromeScale, 8.0f * chromeScale, chromeBackground, 1.0f);
-        hud.DrawLine(glm::vec2(closeX + 18.0f * chromeScale,
-                               controlCenterY - 6.0f * chromeScale),
-                     glm::vec2(closeX + 28.0f * chromeScale,
-                               controlCenterY + 6.0f * chromeScale),
-                     1.5f * chromeScale, chromeText);
-        hud.DrawLine(glm::vec2(closeX + 28.0f * chromeScale,
-                               controlCenterY - 6.0f * chromeScale),
-                     glm::vec2(closeX + 18.0f * chromeScale,
-                               controlCenterY + 6.0f * chromeScale),
-                     1.5f * chromeScale, chromeText);
+        DrawWindowChrome(hud, mousePosition, screenWidth, screenHeight);
 #endif
 
         hud.End();
