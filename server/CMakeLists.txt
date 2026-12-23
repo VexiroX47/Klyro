@@ -9,7 +9,8 @@ find_package(nlohmann_json REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
-find_package(httplib CONFIG REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(HTTPLIB REQUIRED IMPORTED_TARGET cpp-httplib)
 
 add_executable(klyro-backend
     src/main.cpp
@@ -23,7 +24,7 @@ target_link_libraries(klyro-backend
     SQLite::SQLite3
     OpenSSL::Crypto
     Threads::Threads
-    httplib::httplib
+    PkgConfig::HTTPLIB
 )
 
 if(UNIX)
