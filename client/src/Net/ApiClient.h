@@ -25,6 +25,9 @@ struct KlyroGame
     std::string genre;
     long long visits = 0;
     long long playing = 0;
+    double averageRating = 0.0;
+    long long ratingCount = 0;
+    bool isFavorite = false;
 };
 
 struct ApiResult
@@ -46,6 +49,8 @@ public:
     ApiResult Logout();
     ApiResult FetchMe();
     ApiResult FetchGames();
+    ApiResult RateGame(long long gameId, int rating);
+    ApiResult ToggleGameFavorite(long long gameId);
     ApiResult DeleteGame(long long gameId);
     ApiResult UpdateGame(long long gameId, const std::string& name,
                          const std::string& description);
