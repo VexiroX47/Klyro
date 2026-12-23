@@ -2,6 +2,7 @@
 
 int Process::NumSections = 0; //we need to store the real number of sections, since we're spoofing it at runtime
 std::wstring Process::ExecutableModuleNameW = std::wstring(_MAIN_MODULE_NAME_W); //store the name of the executable module, since we're modifying the module name at runtime
+std::wstring Process::LaunchParentName;
 
 /*
     CheckParentProcess - checks if the parent process is the process name `desiredParent`
@@ -13,6 +14,12 @@ bool Process::CheckParentProcess(__in const std::wstring& desiredParent, __in co
     {
         Logger::log(Err, "Parent process name was empty @ Process::CheckParentProcess");
         return false;
+    }
+
+    if (!bShouldCheckSignature && !LaunchParentName.empty())
+    {
+        return CompareStringOrdinal(LaunchParentName.c_str(), -1,
+            desiredParent.c_str(), -1, TRUE) == CSTR_EQUAL;
     }
 
     std::list<DWORD> pids = GetProcessIdsByName(desiredParent);
@@ -41,6 +48,11 @@ bool Process::CheckParentProcess(__in const std::wstring& desiredParent, __in co
     }
     else
         return (std::find(std::begin(pids), std::end(pids), parentPid) != std::end(pids)); //just make sure process name matches, if no sig check (we can't guarantee this isn't a spoofed process though)
+}
+
+void Process::SetLaunchParentName(const std::wstring& parentName)
+{
+    LaunchParentName = parentName;
 }
 
 /*
