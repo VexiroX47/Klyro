@@ -120,6 +120,7 @@ public:
 	static std::list<DWORD> GetProcessIdsByName(__in const std::wstring& procName);
 
 	static DWORD GetParentProcessId();
+	static void SetLaunchParentName(const std::wstring& parentName);
 	static bool CheckParentProcess(__in const std::wstring& desiredParent, __in const bool bShouldCheckSignature);
 
 	std::wstring GetParentName() const noexcept { return this->_ParentProcessName; }
@@ -188,6 +189,7 @@ private:
 
 	static int NumSections;
 	static std::wstring ExecutableModuleNameW;
+	static std::wstring LaunchParentName;
 };
 
 typedef enum _PROCESSINFOCLASS

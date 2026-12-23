@@ -46,6 +46,9 @@
 #include "Core/ClientSettings.h"
 #include "Core/UpdateChecker.h"
 #include "Core/UltimateAntiCheatRuntime.h"
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+#include "../../ThirdParty/UltimateAntiCheat/Process/Process.hpp"
+#endif
 #include "Studio/StudioProject.h"
 #include "Studio/KlyroScript.h"
 #include "Studio/StudioEditor.h"
@@ -5412,6 +5415,10 @@ static int RunApp()
 #ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 {
+#ifdef KLYRO_HAS_ULTIMATE_ANTICHEAT
+    Process::SetLaunchParentName(
+        Process::GetProcessName(Process::GetParentProcessId()));
+#endif
     if (CheckForUpdatesAndLaunch())
         return 0;
     return RunApp();
