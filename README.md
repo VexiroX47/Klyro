@@ -351,7 +351,8 @@ The Docker Compose service runs the published native C++ API image and landing
 page, applies migrations at startup, and persists the database and uploaded
 assets in a named volume. The Railway deployment serves the site at
 <https://klyro-production-10d25636.up.railway.app>; its homepage lists public
-games through the same-origin API. The service listens on Railway's injected
+games through the same-origin API, and `/compare` describes current Roblox and
+Klyro features. The service listens on Railway's injected
 `PORT` (and falls back to 8080 locally). Set `PUBLIC_BASE_URL` to the Railway
 HTTPS origin. The public `server-url.txt` selects the API trusted by desktop
 clients, so protect changes to the default branch.
@@ -398,12 +399,6 @@ KLYRO_PORT=8080
 Keep `.env` private (`chmod 600`). The timer pulls the image and runs Compose
 with `--no-build`; persistent database and uploaded assets remain in the named
 volume. Check update logs with `journalctl -u klyro-update.service`.
-
-When moving an existing Cloudflare D1 database, export it before removing the
-old deployment, import the export into the persistent SQLite volume before its
-first start, and verify the imported users and games. The startup migrations
-handle the current schema. Existing R2 asset objects are not copied into the
-container; keep their URLs available or migrate those files separately.
 
 For optional device identifier reports, provide `DEVICE_ID_HMAC_SECRET` in the
 deployment environment (never commit it). The client only submits those reports
