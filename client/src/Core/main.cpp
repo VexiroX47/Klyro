@@ -4328,7 +4328,10 @@ static int RunApp()
                                  rowY + 5.0f * ui, 10.0f * ui,
                                  glm::vec3(0.79f, 0.83f, 0.90f));
                     drawRightText(
-                        formatMetric(std::max(0LL, game.visits)),
+                        (game.isFavorite ? "♥ " : "☆ ") +
+                            std::to_string(static_cast<int>(game.averageRating * 10.0 + 0.5) / 10) +
+                            "." + std::to_string(static_cast<int>(game.averageRating * 10.0 + 0.5) % 10) +
+                            "  " + formatMetric(std::max(0LL, game.visits)),
                         cardStartX + dashboardRecentWidth - 16.0f * ui,
                         rowY + 5.0f * ui, 10.0f * ui,
                         glm::vec3(0.62f, 0.70f, 0.82f));
