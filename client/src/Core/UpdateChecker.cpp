@@ -10,7 +10,6 @@
 
 #include <windows.h>
 #include <shellapi.h>
-#include <urlmon.h>
 #include <commctrl.h>
 
 #include <array>
@@ -18,10 +17,8 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <mutex>
 #include <string>
-#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -35,8 +32,7 @@ namespace
 constexpr wchar_t kWindowClassName[] = L"KlyroUpdateWindow";
 constexpr int kCancelButton = 101;
 constexpr UINT kUpdateFoundMessage = WM_APP + 1;
-constexpr UINT kDownloadProgressMessage = WM_APP + 2;
-constexpr UINT kWorkerFinishedMessage = WM_APP + 3;
+constexpr UINT kWorkerFinishedMessage = WM_APP + 2;
 constexpr UINT_PTR kAutoCloseTimer = 1;
 constexpr COLORREF kBackgroundColor = RGB(18, 25, 42);
 constexpr COLORREF kPrimaryTextColor = RGB(238, 243, 250);
@@ -66,6 +62,7 @@ struct UpdateState
     std::atomic_bool workerFinished{false};
     std::mutex mutex;
     std::wstring latestVersion;
+    std::wstring failureMessage;
     std::filesystem::path installerPath;
     UpdateOutcome outcome = UpdateOutcome::NoUpdate;
 };
@@ -132,129 +129,117 @@ void FinishWorker(UpdateState& state, UpdateOutcome outcome)
     PostMessageW(state.window, kWorkerFinishedMessage, 0, 0);
 }
 
-class DownloadProgress final : public IBindStatusCallback
+void SetFailureMessage(UpdateState& state, std::wstring message)
 {
-public:
-    explicit DownloadProgress(UpdateState& state)
-        : m_state(state)
-    {
-    }
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.failureMessage = std::move(message);
+}
 
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID interfaceId, void** object) override
-    {
-        if (object == nullptr)
-        {
-            return E_POINTER;
-        }
-        *object = nullptr;
-        if (interfaceId == IID_IUnknown || interfaceId == IID_IBindStatusCallback)
-        {
-            *object = static_cast<IBindStatusCallback*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
+bool ParseHttpsUrl(const std::string& url, std::string& host, std::string& path)
+{
+    constexpr char scheme[] = "https://";
+    if (url.rfind(scheme, 0) != 0)
+        return false;
 
-    ULONG STDMETHODCALLTYPE AddRef() override
-    {
-        return ++m_references;
-    }
+    const std::size_t hostStart = sizeof(scheme) - 1;
+    const std::size_t pathStart = url.find('/', hostStart);
+    if (pathStart == std::string::npos)
+        return false;
 
-    ULONG STDMETHODCALLTYPE Release() override
-    {
-        const ULONG references = --m_references;
-        if (references == 0)
-        {
-            delete this;
-        }
-        return references;
-    }
-
-    HRESULT STDMETHODCALLTYPE OnStartBinding(DWORD, IBinding*) override
-    {
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE GetPriority(LONG* priority) override
-    {
-        if (priority != nullptr)
-        {
-            *priority = THREAD_PRIORITY_NORMAL;
-        }
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE OnLowResource(DWORD) override
-    {
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE OnProgress(ULONG progress, ULONG maximum, ULONG, LPCWSTR) override
-    {
-        if (m_state.cancelRequested.load())
-        {
-            return E_ABORT;
-        }
-        if (maximum > 0)
-        {
-            const auto percent = static_cast<WPARAM>(
-                (static_cast<unsigned long long>(progress) * 100) / maximum);
-            PostMessageW(m_state.window, kDownloadProgressMessage, percent, 0);
-        }
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE OnStopBinding(HRESULT, LPCWSTR) override
-    {
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE GetBindInfo(DWORD* flags, BINDINFO* info) override
-    {
-        if (flags == nullptr || info == nullptr)
-        {
-            return E_POINTER;
-        }
-        *flags = 0;
-        ZeroMemory(info, sizeof(*info));
-        info->cbSize = sizeof(*info);
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE OnDataAvailable(DWORD, DWORD, FORMATETC*, STGMEDIUM*) override
-    {
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE OnObjectAvailable(REFIID, IUnknown*) override
-    {
-        return S_OK;
-    }
-
-private:
-    std::atomic<ULONG> m_references{1};
-    UpdateState& m_state;
-};
+    host = url.substr(hostStart, pathStart - hostStart);
+    path = url.substr(pathStart);
+    return host == "github.com" ||
+        host == "release-assets.githubusercontent.com" ||
+        host == "objects.githubusercontent.com";
+}
 
 bool DownloadInstaller(const std::string& url, std::filesystem::path& installerPath,
-    UpdateState& state)
+    UpdateState& state, std::wstring& error)
 {
-    std::wstring wideUrl;
-    if (!ToWide(url, wideUrl))
+    std::string host;
+    std::string path;
+    if (!ParseHttpsUrl(url, host, path))
     {
+        error = L"GitHub returned an unsupported update download URL.";
         return false;
     }
 
-    wchar_t tempDirectory[MAX_PATH];
+    std::string installerData;
+    for (int redirect = 0; redirect <= 3; ++redirect)
+    {
+        if (state.cancelRequested.load())
+        {
+            error = L"The update was canceled.";
+            return false;
+        }
+
+        httplib::SSLClient http(host);
+        http.set_connection_timeout(5, 0);
+        http.set_read_timeout(60, 0);
+        http.set_payload_max_length(32 * 1024 * 1024);
+        const httplib::Headers headers{
+            {"Accept", "application/octet-stream"},
+            {"User-Agent", "Klyro-Updater"}
+        };
+        const auto response = http.Get(path, headers);
+        if (!response)
+        {
+            error = L"Could not download the update from GitHub. Check your connection and try again.";
+            return false;
+        }
+        if (response->status == 301 || response->status == 302 ||
+            response->status == 303 || response->status == 307 ||
+            response->status == 308)
+        {
+            if (redirect == 3)
+            {
+                error = L"GitHub redirected the update download too many times.";
+                return false;
+            }
+            const std::string location = response->get_header_value("Location");
+            std::string redirectedUrl = location;
+            if (!location.empty() && location.front() == '/')
+                redirectedUrl = "https://" + host + location;
+            if (!ParseHttpsUrl(redirectedUrl, host, path))
+            {
+                error = L"GitHub redirected the update to an unsupported host.";
+                return false;
+            }
+            continue;
+        }
+        if (response->status != 200)
+        {
+            error = L"GitHub rejected the installer download (HTTP " +
+                std::to_wstring(response->status) + L").";
+            return false;
+        }
+        if (response->body.size() < 2 ||
+            response->body.size() > 32 * 1024 * 1024)
+        {
+            error = L"The downloaded installer has an invalid size.";
+            return false;
+        }
+        installerData = response->body;
+        break;
+    }
+
+    if (installerData.empty() || installerData[0] != 'M' || installerData[1] != 'Z')
+    {
+        error = L"The downloaded update is not a valid Windows installer.";
+        return false;
+    }
+
+    wchar_t tempDirectory[MAX_PATH]{};
     const DWORD directoryLength = GetTempPathW(MAX_PATH, tempDirectory);
     if (directoryLength == 0 || directoryLength >= MAX_PATH)
     {
+        error = L"Windows could not locate a temporary folder for the installer.";
         return false;
     }
-    wchar_t tempName[MAX_PATH];
+    wchar_t tempName[MAX_PATH]{};
     if (GetTempFileNameW(tempDirectory, L"Kly", 0, tempName) == 0)
     {
+        error = L"Windows could not create a temporary installer file.";
         return false;
     }
 
@@ -262,35 +247,18 @@ bool DownloadInstaller(const std::string& url, std::filesystem::path& installerP
     installerPath += L".exe";
     if (!DeleteFileW(tempName))
     {
+        error = L"Windows could not prepare the temporary installer file.";
         return false;
     }
-
-    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE)
+    std::ofstream installer(installerPath, std::ios::binary | std::ios::trunc);
+    const bool writeSucceeded = installer &&
+        static_cast<bool>(installer.write(installerData.data(),
+            static_cast<std::streamsize>(installerData.size())));
+    installer.close();
+    if (!writeSucceeded || !installer)
     {
         DeleteFileW(installerPath.c_str());
-        return false;
-    }
-    auto* callback = new DownloadProgress(state);
-    const HRESULT result = URLDownloadToFileW(nullptr, wideUrl.c_str(),
-        installerPath.c_str(), 0, callback);
-    callback->Release();
-    if (SUCCEEDED(comResult))
-    {
-        CoUninitialize();
-    }
-    if (FAILED(result))
-    {
-        DeleteFileW(installerPath.c_str());
-        return false;
-    }
-
-    std::ifstream installer(installerPath, std::ios::binary);
-    char signature[2]{};
-    if (!installer.read(signature, sizeof(signature))
-        || signature[0] != 'M' || signature[1] != 'Z')
-    {
-        DeleteFileW(installerPath.c_str());
+        error = L"Windows could not save the downloaded installer.";
         return false;
     }
     return true;
@@ -318,6 +286,8 @@ void CheckForUpdates(UpdateState& state)
         if (!response)
         {
             LogUpdateFailure("Klyro updater: could not check the latest GitHub release");
+            SetFailureMessage(state,
+                L"Could not check GitHub for updates. Check your connection and try again.");
             FinishWorker(state, UpdateOutcome::Failed);
         }
         else
@@ -329,6 +299,7 @@ void CheckForUpdates(UpdateState& state)
     if (response->status != 200)
     {
         LogUpdateFailure("Klyro updater: GitHub returned an unsuccessful release response");
+        SetFailureMessage(state, L"GitHub could not provide update information.");
         FinishWorker(state, UpdateOutcome::Failed);
         return;
     }
@@ -339,6 +310,7 @@ void CheckForUpdates(UpdateState& state)
         || !release.contains("assets") || !release["assets"].is_array())
     {
         LogUpdateFailure("Klyro updater: GitHub returned invalid release metadata");
+        SetFailureMessage(state, L"GitHub returned invalid update information.");
         FinishWorker(state, UpdateOutcome::Failed);
         return;
     }
@@ -354,6 +326,7 @@ void CheckForUpdates(UpdateState& state)
         || !ParseVersion(latestTag, latestVersion))
     {
         LogUpdateFailure("Klyro updater: release version is not a three-part version");
+        SetFailureMessage(state, L"The latest release has an invalid version number.");
         FinishWorker(state, UpdateOutcome::Failed);
         return;
     }
@@ -379,6 +352,8 @@ void CheckForUpdates(UpdateState& state)
         "https://github.com/klyroX101010/Klyro/releases/download/";
     if (downloadUrl.rfind(expectedUrlPrefix, 0) != 0 || state.cancelRequested.load())
     {
+        if (!state.cancelRequested.load())
+            SetFailureMessage(state, L"The latest release does not contain a valid installer URL.");
         FinishWorker(state, state.cancelRequested.load()
             ? UpdateOutcome::Cancelled : UpdateOutcome::Failed);
         return;
@@ -387,6 +362,7 @@ void CheckForUpdates(UpdateState& state)
     std::wstring wideVersion;
     if (!ToWide(latestTag, wideVersion))
     {
+        SetFailureMessage(state, L"The latest release version could not be displayed.");
         FinishWorker(state, UpdateOutcome::Failed);
         return;
     }
@@ -397,8 +373,11 @@ void CheckForUpdates(UpdateState& state)
     PostMessageW(state.window, kUpdateFoundMessage, 0, 0);
 
     std::filesystem::path installerPath;
-    if (!DownloadInstaller(downloadUrl, installerPath, state))
+    std::wstring downloadError;
+    if (!DownloadInstaller(downloadUrl, installerPath, state, downloadError))
     {
+        if (!state.cancelRequested.load())
+            SetFailureMessage(state, std::move(downloadError));
         FinishWorker(state, state.cancelRequested.load()
             ? UpdateOutcome::Cancelled : UpdateOutcome::Failed);
         return;
@@ -433,10 +412,11 @@ HWND CreateText(HWND parent, const wchar_t* text, int x, int y, int width, int h
 void ShowFailure(UpdateState& state, const wchar_t* message)
 {
     SetWindowTextW(state.heading, L"Couldn't complete the update");
+    SetWindowTextW(state.detail, L"Klyro can still start with the installed version.");
     SetWindowTextW(state.status, message);
     SetWindowTextW(state.cancelButton, L"Start Klyro");
     EnableWindow(state.cancelButton, TRUE);
-    SetTimer(state.window, kAutoCloseTimer, 2500, nullptr);
+    SetTimer(state.window, kAutoCloseTimer, 7000, nullptr);
 }
 
 LRESULT CALLBACK UpdateWindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -460,13 +440,13 @@ LRESULT CALLBACK UpdateWindowProcedure(HWND window, UINT message, WPARAM wParam,
         state->detail = CreateText(window, L"Checking for the latest Klyro version...",
             34, 125, 440, 22, g_bodyFont);
         state->status = CreateText(window, L"Please wait while Klyro checks for updates.",
-            34, 158, 440, 20, g_bodyFont);
+            34, 158, 440, 34, g_bodyFont);
         state->progress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr,
-            WS_CHILD | WS_VISIBLE | PBS_MARQUEE, 34, 190, 440, 14, window,
+            WS_CHILD | WS_VISIBLE | PBS_MARQUEE, 34, 198, 440, 14, window,
             nullptr, GetModuleHandleW(nullptr), nullptr);
         SendMessageW(state->progress, PBM_SETMARQUEE, TRUE, 25);
         state->cancelButton = CreateWindowW(L"BUTTON", L"Cancel",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP, 376, 214, 98, 30,
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP, 376, 220, 98, 30,
             window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCancelButton)),
             GetModuleHandleW(nullptr), nullptr);
         SetControlFont(state->cancelButton, g_bodyFont);
@@ -482,16 +462,8 @@ LRESULT CALLBACK UpdateWindowProcedure(HWND window, UINT message, WPARAM wParam,
         SetWindowTextW(state->heading, L"Update available");
         SetWindowTextW(state->detail, (L"Klyro version " + version + L" is ready to install.").c_str());
         SetWindowTextW(state->status, L"Downloading update...");
-        SendMessageW(state->progress, PBM_SETMARQUEE, FALSE, 0);
-        SendMessageW(state->progress, PBM_SETRANGE32, 0, 100);
-        SendMessageW(state->progress, PBM_SETPOS, 0, 0);
         return 0;
     }
-
-    case kDownloadProgressMessage:
-        SendMessageW(state->progress, PBM_SETPOS, wParam, 0);
-        SetWindowTextW(state->status, (std::to_wstring(wParam) + L"% downloaded").c_str());
-        return 0;
 
     case WM_COMMAND:
         if (LOWORD(wParam) == kCancelButton)
@@ -631,10 +603,12 @@ bool CheckForUpdatesAndLaunch()
             worker.join();
             UpdateOutcome outcome;
             std::filesystem::path installerPath;
+            std::wstring failureMessage;
             {
                 std::lock_guard<std::mutex> lock(state.mutex);
                 outcome = state.outcome;
                 installerPath = state.installerPath;
+                failureMessage = state.failureMessage;
             }
             if (outcome == UpdateOutcome::Ready && !state.cancelRequested.load())
             {
@@ -664,11 +638,17 @@ bool CheckForUpdatesAndLaunch()
                     continue;
                 }
                 DeleteFileW(installerPath.c_str());
-                ShowFailure(state, L"Could not launch setup. Starting the current version.");
+                const std::wstring launchError =
+                    L"Windows could not launch setup (error " +
+                    std::to_wstring(reinterpret_cast<INT_PTR>(launchResult)) +
+                    L"). Starting Klyro.";
+                ShowFailure(state, launchError.c_str());
             }
             else if (outcome == UpdateOutcome::Failed)
             {
-                ShowFailure(state, L"Klyro will start with the installed version.");
+                ShowFailure(state, failureMessage.empty()
+                    ? L"The update could not be downloaded. Klyro will start with the installed version."
+                    : failureMessage.c_str());
             }
             else
             {
