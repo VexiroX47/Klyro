@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10120f">
+  <meta name="description" content="Discover community-made worlds and build something of your own with Klyro.">
+  <title>Klyro | Play and create worlds</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #10120f;
+      color: #f3f2ea;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      --muted: #9a9d92;
+      --line: rgba(235, 239, 218, .12);
+      --lime: #d3f36b;
+      --panel: #191c18;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; min-width: 320px; background: #10120f; }
+    a { color: inherit; text-decoration: none; }
+    button, input { font: inherit; }
+    .wrap { width: min(1120px, calc(100% - 48px)); margin: 0 auto; }
+    .skip { position: absolute; left: -10000px; top: 10px; padding: 10px; background: var(--lime); color: #10120f; z-index: 5; }
+    .skip:focus { left: 10px; }
+
+    header {
+      height: 78px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand { display: inline-flex; align-items: center; gap: 11px; font-size: 19px; font-weight: 760; letter-spacing: -.04em; }
+    .brand-mark {
+      width: 31px; height: 31px; display: grid; place-items: center;
+      border-radius: 10px; background: var(--lime); color: #161910;
+    }
+    .brand-mark svg { width: 20px; height: 20px; }
+    nav { display: flex; align-items: center; gap: 32px; color: #b7baaf; font-size: 13px; }
+    nav a:hover, .text-link:hover { color: var(--lime); }
+    .nav-cta {
+      padding: 10px 15px; border: 1px solid var(--line); border-radius: 8px;
+      color: #f3f2ea; transition: border-color .2s, background .2s;
+    }
+    .nav-cta:hover { border-color: var(--lime); background: rgba(211, 243, 107, .08); }
+
+    .hero {
+      min-height: 510px; display: grid; grid-template-columns: 1.08fr .92fr;
+      align-items: center; gap: 40px; padding: 74px 0 84px;
+    }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 9px; color: var(--lime);
+      font-size: 11px; font-weight: 760; letter-spacing: .15em; text-transform: uppercase;
+    }
+    .eyebrow::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 16px currentColor; }
+    h1 { max-width: 650px; margin: 21px 0 18px; font-size: clamp(48px, 7vw, 82px); line-height: .99; letter-spacing: -.075em; font-weight: 760; }
+    h1 span { color: var(--lime); }
+    .hero-copy { max-width: 520px; color: #aaada3; font-size: 16px; line-height: 1.75; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 29px; }
+    .button {
+      min-height: 46px; display: inline-flex; align-items: center; justify-content: center;
+      gap: 9px; padding: 0 17px; border: 1px solid transparent; border-radius: 8px;
+      font-size: 13px; font-weight: 720; transition: transform .18s, background .18s;
+    }
+    .button:hover { transform: translateY(-2px); }
+    .button-primary { background: var(--lime); color: #151910; }
+    .button-primary:hover { background: #e0ff84; }
+    .button-secondary { border-color: var(--line); color: #eeefe8; }
+    .button-secondary:hover { background: rgba(255,255,255,.05); }
+    .button svg { width: 16px; height: 16px; }
+    .hero-note { margin-top: 20px; color: #777b70; font-size: 11px; }
+
+    .scene {
+      position: relative; min-height: 340px; overflow: hidden; border: 1px solid var(--line);
+      border-radius: 18px; background:
+        radial-gradient(ellipse at 50% 92%, rgba(211, 243, 107, .16), transparent 44%),
+        linear-gradient(145deg, #20251c, #151713 62%);
+    }
+    .scene-grid {
+      position: absolute; inset: 45% -15% -38%; transform: perspective(350px) rotateX(58deg);
+      background-image: linear-gradient(rgba(211,243,107,.13) 1px, transparent 1px), linear-gradient(90deg, rgba(211,243,107,.13) 1px, transparent 1px);
+      background-size: 36px 36px; mask-image: linear-gradient(to bottom, transparent, black 35%);
+    }
+    .scene-glow { position: absolute; width: 220px; height: 220px; left: 50%; top: 43%; transform: translate(-50%,-50%); border-radius: 50%; background: rgba(211,243,107,.12); filter: blur(38px); }
+    .block { position: absolute; border: 1px solid rgba(233,255,169,.46); background: linear-gradient(145deg, rgba(211,243,107,.3), rgba(105,135,49,.09)); box-shadow: 0 20px 50px rgba(0,0,0,.24); }
+    .block-a { width: 120px; height: 120px; top: 73px; left: calc(50% - 60px); transform: rotate(45deg) skew(-7deg,-7deg); }
+    .block-b { width: 96px; height: 96px; top: 155px; left: calc(50% - 118px); transform: rotate(45deg) skew(-7deg,-7deg); opacity: .7; }
+    .block-c { width: 90px; height: 90px; top: 166px; left: calc(50% + 28px); transform: rotate(45deg) skew(-7deg,-7deg); opacity: .54; }
+    .scene-label { position: absolute; left: 22px; bottom: 20px; color: #c1c6b7; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
+    .scene-coord { position: absolute; right: 22px; top: 21px; color: #74796d; font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
+
+    .section { padding: 68px 0 82px; border-top: 1px solid var(--line); }
+    .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 26px; }
+    .section-heading h2 { margin: 9px 0 0; font-size: clamp(27px, 4vw, 39px); letter-spacing: -.055em; }
+    .section-heading p { max-width: 420px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+    .game-tools { display: flex; align-items: center; gap: 10px; }
+    .search {
+      width: min(260px, 42vw); min-height: 42px; padding: 0 13px 0 39px;
+      color: #f3f2ea; border: 1px solid var(--line); border-radius: 8px;
+      outline: none; background: #171a16 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%238d9284' stroke-width='2'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-4-4'/%3E%3C/svg%3E") no-repeat 13px center;
+    }
+    .search:focus { border-color: rgba(211,243,107,.65); }
+    .refresh {
+      width: 42px; height: 42px; display: grid; place-items: center; padding: 0;
+      color: #b7baaf; border: 1px solid var(--line); border-radius: 8px; background: #171a16; cursor: pointer;
+    }
+    .refresh:hover { color: var(--lime); border-color: rgba(211,243,107,.65); }
+    .refresh svg { width: 17px; height: 17px; }
+    .game-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; min-height: 190px; }
+    .game-card {
+      min-height: 190px; padding: 19px; border: 1px solid var(--line); border-radius: 12px;
+      background: linear-gradient(145deg, #1a1d19, #151713); transition: transform .2s, border-color .2s;
+    }
+    .game-card:hover { transform: translateY(-3px); border-color: rgba(211,243,107,.42); }
+    .game-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .game-icon {
+      width: 42px; height: 42px; display: grid; place-items: center; flex: 0 0 auto;
+      border-radius: 11px; background: linear-gradient(140deg, rgba(211,243,107,.25), rgba(211,243,107,.06));
+      color: var(--lime); font-size: 17px; font-weight: 750;
+    }
+    .genre { padding: 6px 8px; border-radius: 99px; color: #c3c6b8; background: rgba(255,255,255,.055); font-size: 10px; }
+    .game-card h3 { margin: 16px 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; letter-spacing: -.025em; }
+    .creator { color: var(--lime); font-size: 11px; }
+    .description { min-height: 36px; margin: 11px 0 15px; overflow: hidden; color: #9da095; font-size: 12px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .game-stats { display: flex; gap: 16px; color: #7e8377; font-size: 10px; }
+    .game-stats span { display: inline-flex; align-items: center; gap: 5px; }
+    .game-stats strong { color: #d6d8cf; font-weight: 650; }
+    .state { grid-column: 1 / -1; display: grid; place-items: center; padding: 35px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); text-align: center; font-size: 13px; }
+    .state button { margin-top: 12px; color: var(--lime); border: 0; background: transparent; cursor: pointer; }
+
+    .about { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    .about-card { padding: 25px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+    .about-card .number { color: var(--lime); font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .about-card h3 { margin: 18px 0 9px; font-size: 18px; letter-spacing: -.035em; }
+    .about-card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+    footer { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 23px 0 32px; border-top: 1px solid var(--line); color: #7f8379; font-size: 11px; }
+    .footer-links { display: flex; gap: 19px; }
+    .footer-links a:hover { color: var(--lime); }
+
+    @media (max-width: 760px) {
+      .hero { grid-template-columns: 1fr; gap: 34px; padding: 59px 0; }
+      .scene { min-height: 285px; }
+      .game-grid { grid-template-columns: repeat(2, 1fr); }
+      .section-heading { align-items: flex-start; flex-direction: column; }
+      .about { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 520px) {
+      .wrap { width: min(100% - 32px, 1120px); }
+      header { height: 68px; }
+      nav { gap: 15px; font-size: 11px; }
+      nav .nav-cta { padding: 9px 10px; }
+      nav a:nth-child(2) { display: none; }
+      h1 { font-size: clamp(45px, 14vw, 66px); }
+      .hero-copy { font-size: 14px; }
+      .scene { min-height: 250px; }
+      .block-a { top: 53px; }
+      .block-b { top: 135px; }
+      .block-c { top: 145px; }
+      .game-grid { grid-template-columns: 1fr; }
+      .game-card { min-height: 180px; }
+      footer { align-items: flex-start; flex-direction: column; }
+      .game-tools { width: 100%; }
+      .search { flex: 1; width: auto; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="/" aria-label="Klyro home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M6 4v16M6 12l12-8M10 15l8 5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        KLYRO
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#worlds">Discover</a>
+        <a href="#about">About</a>
+        <a class="nav-cta" href="https://github.com/klyroX101010/Klyro/releases" target="_blank" rel="noopener noreferrer">Get Klyro <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div>
+          <div class="eyebrow">A world of your own</div>
+          <h1 id="hero-title">Play worlds.<br><span>Create what's next.</span></h1>
+          <p class="hero-copy">Jump into community-made experiences, then build a world of your own. Klyro is where imagination becomes something you can explore together.</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="#worlds">
+              Explore worlds
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="button button-secondary" href="https://github.com/klyroX101010/Klyro/releases" target="_blank" rel="noopener noreferrer">Download for desktop <span aria-hidden="true">↗</span></a>
+          </div>
+          <p class="hero-note">Create it. Share it. Play it together.</p>
+        </div>
+        <div class="scene" role="img" aria-label="Abstract glowing blocks floating above a grid">
+          <div class="scene-glow"></div>
+          <div class="scene-grid"></div>
+          <div class="block block-a"></div>
+          <div class="block block-b"></div>
+          <div class="block block-c"></div>
+          <div class="scene-coord">WORLD / 001</div>
+          <div class="scene-label">Built by players, for players</div>
+        </div>
+      </section>
+
+      <section class="section" id="worlds" aria-labelledby="worlds-title">
+        <div class="section-heading">
+          <div>
+            <div class="eyebrow">Made by the community</div>
+            <h2 id="worlds-title">Find your next world</h2>
+          </div>
+          <div class="game-tools">
+            <label class="skip" for="game-search">Search games</label>
+            <input class="search" id="game-search" type="search" placeholder="Search experiences" autocomplete="off">
+            <button class="refresh" id="refresh-games" type="button" aria-label="Refresh games">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-4-2a7 7 0 0 1 12-4l3 3M4 14l3 3a7 7 0 0 0 12-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="game-grid" id="game-grid" aria-live="polite">
+          <div class="state">Loading community worlds…</div>
+        </div>
+      </section>
+
+      <section class="section" id="about" aria-labelledby="about-title">
+        <div class="section-heading">
+          <div>
+            <div class="eyebrow">Your imagination, in motion</div>
+            <h2 id="about-title">A place to play and make</h2>
+          </div>
+          <p>Start with a world someone shared. Stay to make one that only you could imagine.</p>
+        </div>
+        <div class="about">
+          <article class="about-card">
+            <div class="number">01 / PLAY</div>
+            <h3>Explore something new</h3>
+            <p>Discover experiences from the Klyro community and find a new place to play with friends.</p>
+          </article>
+          <article class="about-card">
+            <div class="number">02 / CREATE</div>
+            <h3>Build your own world</h3>
+            <p>Use Klyro Studio to shape a world, publish it, and invite others to see what you made.</p>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <a class="brand" href="/" aria-label="Klyro home"><span class="brand-mark" aria-hidden="true">K</span>KLYRO</a>
+      <span>Made for curious minds.</span>
+      <div class="footer-links">
+        <a href="https://github.com/klyroX101010/Klyro" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="/api/v1">API</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const grid = document.getElementById("game-grid");
+    const search = document.getElementById("game-search");
+    let searchTimer;
+    let requestId = 0;
+
+    function formatCount(value) {
+      const count = Number(value);
+      return Number.isFinite(count) && count > 0 ? new Intl.NumberFormat().format(count) : "0";
+    }
+
+    function addText(parent, tag, className, value) {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      element.textContent = value;
+      parent.appendChild(element);
+      return element;
+    }
+
+    function makeGameCard(game) {
+      const card = document.createElement("article");
+      card.className = "game-card";
+      const top = document.createElement("div");
+      top.className = "game-card-top";
+      const icon = addText(top, "div", "game-icon", String(game.name || "K").trim().charAt(0).toUpperCase() || "K");
+      icon.setAttribute("aria-hidden", "true");
+      addText(top, "span", "genre", String(game.genre || "All"));
+      card.appendChild(top);
+      addText(card, "h3", "", String(game.name || "Untitled world"));
+      addText(card, "div", "creator", "by " + String(game.creatorName || "Klyro creator"));
+      addText(card, "p", "description", String(game.description || "A new community world to discover."));
+      const stats = document.createElement("div");
+      stats.className = "game-stats";
+      const players = document.createElement("span");
+      players.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m16-13a4 4 0 0 1 0 8m4 5v-2a4 4 0 0 0-3-3.87M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const playerCount = document.createElement("strong");
+      playerCount.textContent = formatCount(game.playing);
+      players.appendChild(playerCount);
+      players.appendChild(document.createTextNode(" playing"));
+      stats.appendChild(players);
+      const visits = document.createElement("span");
+      const visitCount = document.createElement("strong");
+      visitCount.textContent = formatCount(game.visits);
+      visits.appendChild(visitCount);
+      visits.appendChild(document.createTextNode(" visits"));
+      stats.appendChild(visits);
+      card.appendChild(stats);
+      return card;
+    }
+
+    function showState(message, retry) {
+      grid.replaceChildren();
+      const state = document.createElement("div");
+      state.className = "state";
+      const content = document.createElement("div");
+      content.textContent = message;
+      state.appendChild(content);
+      if (retry) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Try again";
+        button.addEventListener("click", () => loadGames(search.value.trim()));
+        state.appendChild(button);
+      }
+      grid.appendChild(state);
+    }
+
+    async function loadGames(query) {
+      const currentRequest = ++requestId;
+      showState("Loading community worlds…", false);
+      try {
+        const url = new URL("/api/v1/games", window.location.origin);
+        url.searchParams.set("limit", "6");
+        if (query) url.searchParams.set("search", query);
+        const response = await fetch(url, { headers: { Accept: "application/json" } });
+        if (!response.ok) throw new Error("Games request failed with status " + response.status);
+        const payload = await response.json();
+        if (!Array.isArray(payload.games)) throw new Error("Games response was invalid");
+        if (currentRequest !== requestId) return;
+        grid.replaceChildren();
+        if (payload.games.length === 0) {
+          showState(query ? "No worlds matched that search. Try another name." : "No public worlds yet. Check back soon.", false);
+          return;
+        }
+        for (const game of payload.games) grid.appendChild(makeGameCard(game));
+      } catch (error) {
+        if (currentRequest !== requestId) return;
+        showState("Couldn’t load worlds right now. Please try again.", true);
+        console.error("Could not load Klyro games:", error);
+      }
+    }
+
+    search.addEventListener("input", () => {
+      window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(() => loadGames(search.value.trim()), 250);
+    });
+    document.getElementById("refresh-games").addEventListener("click", () => loadGames(search.value.trim()));
+    loadGames("");
+  </script>
+</body>
+</html>

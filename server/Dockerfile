@@ -25,16 +25,17 @@ RUN apt-get update \
 
 COPY --from=build /build/klyro-backend /app/klyro-backend
 COPY server/migrations/ /app/migrations/
+COPY server/web/ /app/web/
 
 USER klyro
 WORKDIR /app
 ENV KLYRO_HOST=0.0.0.0 \
-    KLYRO_PORT=8080 \
     KLYRO_DATABASE=/data/klyro.sqlite \
     KLYRO_MIGRATIONS=/app/migrations \
-    KLYRO_ASSETS=/data/assets
+    KLYRO_ASSETS=/data/assets \
+    KLYRO_WEB=/app/web
 EXPOSE 8080
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD curl --fail --silent http://127.0.0.1:8080/health || exit 1
+    CMD curl --fail --silent "http://127.0.0.1:${PORT:-8080}/health" || exit 1
 ENTRYPOINT ["/app/klyro-backend"]
