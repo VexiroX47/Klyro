@@ -71,6 +71,7 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
     try
     {
         std::list<std::wstring> allowedParents = {
+            L"klyro-client.exe",
             L"explorer.exe",
             L"powershell.exe",
             L"cmd.exe",
@@ -95,9 +96,32 @@ bool UltimateAntiCheatRuntime::Start(long long gameId, bool reportDeviceIdentifi
     }
     catch (const AntiCheatInitFail& failure)
     {
-        error = failure.what()[0] == '\0'
-            ? "UltimateAntiCheat initialization failed"
-            : failure.what();
+        switch (failure.reasonEnum)
+        {
+        case AntiCheatInitFailReason::BadAlloc:
+            error = "Not enough memory to initialize UltimateAntiCheat";
+            break;
+        case AntiCheatInitFailReason::PreInitializeChecksDidNotPass:
+            error = "UltimateAntiCheat system prerequisites were not met";
+            break;
+        case AntiCheatInitFailReason::StartupFailed:
+            error = "UltimateAntiCheat startup failed";
+            break;
+        case AntiCheatInitFailReason::DriverNotFound:
+            error = "UltimateAntiCheat driver was not found";
+            break;
+        case AntiCheatInitFailReason::DriverUnsigned:
+            error = "UltimateAntiCheat driver is not signed";
+            break;
+        case AntiCheatInitFailReason::DriverLoadFail:
+            error = "Could not load the UltimateAntiCheat driver";
+            break;
+        default:
+            error = failure.what()[0] == '\0'
+                ? "UltimateAntiCheat initialization failed"
+                : failure.what();
+            break;
+        }
     }
     catch (const std::bad_alloc&)
     {
