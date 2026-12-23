@@ -474,17 +474,24 @@ export default {
       if (method === "GET") {
         const search = url.searchParams.get("search") || "";
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 20)));
+        const auth = await requireAuth(request, env);
         const result = await env.DB.prepare(
           "SELECT id, owner_id, name, description, genre, is_private, max_players, visits, " +
           "(SELECT COUNT(*) FROM game_players gp WHERE gp.game_id = games.id " +
           "AND gp.last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-15 seconds')) AS playing, " +
+          "(SELECT COALESCE(AVG(rating), 0) FROM game_ratings WHERE game_id = games.id) AS average_rating, " +
+          "(SELECT COUNT(*) FROM game_ratings WHERE game_id = games.id) AS rating_count, " +
+          "CASE WHEN ? > 0 THEN (SELECT COUNT(*) FROM game_favorites WHERE game_id = games.id AND user_id = ?) ELSE 0 END AS is_favorite, " +
           "icon_url, place_url, created_at, updated_at FROM games " +
           "WHERE is_private = 0 AND name LIKE ? ORDER BY playing DESC, visits DESC LIMIT ?",
-        ).bind(`%${search}%`, limit).all();
+        ).bind(auth ? auth.id : 0, auth ? auth.id : 0, `%${search}%`, limit).all();
         return success({ games: result.results.map((row) => ({
           id: row.id, ownerId: row.owner_id, name: row.name, description: row.description,
           genre: row.genre, isPrivate: !!row.is_private, maxPlayers: row.max_players,
           visits: row.visits, playing: row.playing, iconUrl: row.icon_url,
+          averageRating: Number(row.average_rating || 0),
+          ratingCount: row.rating_count || 0,
+          isFavorite: !!row.is_favorite,
           placeUrl: row.place_url, createdAt: row.created_at, updatedAt: row.updated_at,
         })) });
       }
@@ -512,6 +519,55 @@ export default {
         genre: body.genre || "All", isPrivate: !!body.isPrivate, maxPlayers, visits: 0,
         playing: 0, iconUrl, placeUrl, createdAt: now, updatedAt: now,
       }, 201);
+    }
+
+    const gameRatingMatch = path.match(/^\/api\/v1\/games\/(\d+)\/rating$/);
+    if (gameRatingMatch && method === "POST") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      const body = await readJson(request);
+      if (!body || !Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) {
+        return error(400, "Rating must be an integer from 1 to 5");
+      }
+      const gameId = Number(gameRatingMatch[1]);
+      const game = await env.DB.prepare("SELECT id FROM games WHERE id = ?").bind(gameId).first();
+      if (!game) return error(404, "Game not found");
+      await env.DB.prepare(
+        "INSERT INTO game_ratings(game_id, user_id, rating, updated_at) VALUES(?, ?, ?, ?) " +
+        "ON CONFLICT(game_id, user_id) DO UPDATE SET rating = excluded.rating, updated_at = excluded.updated_at",
+      ).bind(gameId, auth.id, body.rating, nowIso()).run();
+      const summary = await env.DB.prepare(
+        "SELECT COALESCE(AVG(rating), 0) AS average_rating, COUNT(*) AS rating_count " +
+        "FROM game_ratings WHERE game_id = ?",
+      ).bind(gameId).first();
+      return success({
+        gameId,
+        rating: body.rating,
+        averageRating: Number(summary.average_rating || 0),
+        ratingCount: summary.rating_count || 0,
+      });
+    }
+
+    const gameFavoriteMatch = path.match(/^\/api\/v1\/games\/(\d+)\/favorite$/);
+    if (gameFavoriteMatch && method === "POST") {
+      const auth = await requireAuth(request, env);
+      if (!auth) return error(401, "Authentication required");
+      const gameId = Number(gameFavoriteMatch[1]);
+      const game = await env.DB.prepare("SELECT id FROM games WHERE id = ?").bind(gameId).first();
+      if (!game) return error(404, "Game not found");
+      const existing = await env.DB.prepare(
+        "SELECT 1 FROM game_favorites WHERE game_id = ? AND user_id = ?",
+      ).bind(gameId, auth.id).first();
+      if (existing) {
+        await env.DB.prepare(
+          "DELETE FROM game_favorites WHERE game_id = ? AND user_id = ?",
+        ).bind(gameId, auth.id).run();
+      } else {
+        await env.DB.prepare(
+          "INSERT INTO game_favorites(game_id, user_id, created_at) VALUES(?, ?, ?)",
+        ).bind(gameId, auth.id, nowIso()).run();
+      }
+      return success({ gameId, isFavorite: !existing });
     }
 
     const gameProjectMatch = path.match(/^\/api\/v1\/games\/(\d+)\/project$/);
