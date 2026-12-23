@@ -252,7 +252,7 @@ struct StudioEditor
 
         // ---- Panels ----
         Action action = Action::None;
-        const glm::vec3 panel(0.10f, 0.12f, 0.16f);
+        const glm::vec3 panel(0.137f, 0.145f, 0.153f);   // Roblox-style charcoal
         hud.Rect(0, 0, w, top, panel);
         hud.Rect(0, top, left, h - top, panel);
         hud.Rect(w - right, top, right, h - top, panel);
@@ -328,7 +328,7 @@ struct StudioEditor
                                     {"Color", &p.color, .1f, 0, 1}};
             for (const Group& g : groups)
             {
-                hud.DrawText(g.title, x, y, 14 * ui, glm::vec3(.6f, .75f, 1));
+                hud.DrawText(g.title, x, y, 14 * ui, glm::vec3(0.62f, 0.63f, 0.65f));
                 y += 17 * ui;
                 for (int a = 0; a < 3; ++a, y += 21 * ui)
                 {
@@ -403,7 +403,7 @@ struct StudioEditor
         {
             const float bx = w / 2 - 260 * ui, by = h / 2 - 70 * ui;
             hud.Rect(0, 0, w, h, glm::vec3(0), 0.6f);
-            hud.Rect(bx, by, 520 * ui, 140 * ui, panel);
+            hud.Rect(bx, by, 520 * ui, 140 * ui, panel, 1.0f, 14 * ui);
             hud.DrawText(popup == 1 ? "Are you sure you want to publish?" :
                          popup == 4 ? "Choose a Studio template" :
                          "Save changes before leaving?",
@@ -450,8 +450,9 @@ private:
     bool Button(Hud& hud, float x, float y, float w, float h, const std::string& label, bool on = false)
     {
         const bool over = mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h;
-        hud.Rect(x, y, w, h, on ? glm::vec3(.22f, .42f, .72f)
-                             : over ? glm::vec3(.25f, .31f, .42f) : glm::vec3(.17f, .22f, .31f));
+        hud.Rect(x, y, w, h, on ? glm::vec3(0.20f, 0.37f, 1.0f)
+                             : over ? glm::vec3(0.29f, 0.30f, 0.31f) : glm::vec3(0.224f, 0.231f, 0.239f),
+                 1.0f, std::min(8.0f * ui, h * 0.5f));
         hud.DrawText(label, x + 8 * ui, y + h / 2 - 8 * ui, 15 * ui, glm::vec3(1));
         return over && click;
     }
