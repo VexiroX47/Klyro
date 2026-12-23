@@ -11,12 +11,6 @@ on:
         description: Commit to build
         required: false
         type: string
-  push:
-    branches:
-      - main
-      - master
-    tags:
-      - "v*"
   pull_request:
 
 permissions:

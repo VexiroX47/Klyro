@@ -1,5 +1,6 @@
 //By AlSch092 @github
 #include "Detections.hpp"
+#include "../AntiTamper/Integrity.hpp"
 #include "../Common/Utility.hpp"
 #include <charconv>
 #include <fstream>
@@ -26,8 +27,6 @@ Detections::Detections(Settings* s, EvidenceLocker* evidence, std::shared_ptr<Ne
         Process::SetNumSections(sections.size());
 
         _Services = std::make_unique<Services>();
-
-        integrityChecker = std::make_shared<Integrity>(s);
 
         VM = std::make_unique<VirtualMachine>(256);
     }
@@ -237,7 +236,7 @@ void Detections::Monitor(__in LPVOID thisPtr)
 
         if (Monitor->Config->bCheckIntegrity)
         {
-            if (Monitor->GetIntegrityChecker() != nullptr && Monitor->GetIntegrityChecker()->IsTLSCallbackStructureModified()) //check various aspects of the TLS callback structure for modifications
+            if (Integrity::IsTLSCallbackStructureModified()) //check various aspects of the TLS callback structure for modifications
             {
                 Logger::logf(Detection, "Found modified TLS callback structure section (atleast one aspect of the TLS data directory structure was modified)");
                 Monitor->EvidenceManager->AddFlagged(DetectionFlags::CODE_INTEGRITY);
