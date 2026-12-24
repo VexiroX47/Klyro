@@ -142,7 +142,7 @@ if(KLYRO_ULTIMATE_ANTICHEAT_ENABLED)
     target_link_libraries(klyro-client PRIVATE klyro-ultimate-anticheat)
 endif()
 if(WIN32)
-    target_link_libraries(klyro-client PRIVATE Crypt32 Comctl32 Ole32)
+    target_link_libraries(klyro-client PRIVATE Crypt32 Comctl32 Dwmapi Ole32)
 endif()
 
 add_custom_command(TARGET klyro-client POST_BUILD

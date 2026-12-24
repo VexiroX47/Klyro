@@ -47,9 +47,14 @@ struct StudioEditor
         const float w = static_cast<float>(window.GetWidth());
         const float h = static_cast<float>(std::max(1, window.GetHeight()));
         ui = h / 720.0f;
+#ifdef _WIN32
+        const float chromeHeight = 38.0f * ui;
+#else
+        const float chromeHeight = 0.0f;
+#endif
         mouse = window.GetMousePosition();
         click = pressed;
-        const float top = 50 * ui, left = 170 * ui, right = 270 * ui;
+        const float top = chromeHeight + 50 * ui, left = 170 * ui, right = 270 * ui;
         const bool inView = mouse.x > left && mouse.x < w - right && mouse.y > top;
         auto count = [&] { return static_cast<int>(project.parts.size()); };
         if (selected >= count()) selected = -1;
@@ -256,8 +261,9 @@ struct StudioEditor
         hud.Rect(0, 0, w, top, panel);
         hud.Rect(0, top, left, h - top, panel);
         hud.Rect(w - right, top, right, h - top, panel);
+        const float toolbarY = chromeHeight + 9 * ui;
         auto bar = [&](int i, const char* label)
-        { return !popup && Button(hud, 8 * ui + i * 112 * ui, 9 * ui, 106 * ui, 32 * ui, label); };
+        { return !popup && Button(hud, 8 * ui + i * 112 * ui, toolbarY, 106 * ui, 32 * ui, label); };
         if (bar(0, "Add part")) addObject("Part");
         const bool del = window.IsKeyDown(GLFW_KEY_DELETE);
         if ((bar(1, "Delete") || (del && !delWasDown && !popup)) && selected >= 0)
@@ -282,7 +288,7 @@ struct StudioEditor
         }
         if (bar(7, snapEnabled ? "Snap: 0.5" : "Snap: Off"))
             snapEnabled = !snapEnabled;
-        if (!popup && Button(hud, w - 90 * ui, 9 * ui, 82 * ui, 32 * ui, "Exit")) popup = 2;
+        if (!popup && Button(hud, w - 90 * ui, toolbarY, 82 * ui, 32 * ui, "Exit")) popup = 2;
 
         hud.DrawText("Toolbox", 12 * ui, top + 12 * ui, 18 * ui, glm::vec3(1));
         hud.DrawText("Objects", 12 * ui, top + 176 * ui, 15 * ui,
