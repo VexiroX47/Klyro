@@ -10,9 +10,29 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <commctrl.h>
 #include <dwmapi.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
+
+namespace
+{
+LRESULT CALLBACK SuppressNonClientBorder(HWND handle, UINT message, WPARAM wParam,
+                                         LPARAM lParam, UINT_PTR subclassId,
+                                         DWORD_PTR)
+{
+    if (message == WM_NCPAINT)
+        return 0;
+    if (message == WM_NCACTIVATE)
+        return TRUE;
+    if (message == WM_NCDESTROY)
+    {
+        RemoveWindowSubclass(handle, SuppressNonClientBorder, subclassId);
+        return DefSubclassProc(handle, message, wParam, lParam);
+    }
+    return DefSubclassProc(handle, message, wParam, lParam);
+}
+}
 #endif
 
 Window::Window(int width, int height, const char* title)
@@ -43,14 +63,32 @@ Window::Window(int width, int height, const char* title)
     LONG_PTR style = GetWindowLongPtrW(nativeHandle, GWL_STYLE);
     style &= ~static_cast<LONG_PTR>(WS_CAPTION);
     SetWindowLongPtrW(nativeHandle, GWL_STYLE, style);
-    SetWindowPos(nativeHandle, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     const COLORREF noBorder = DWMWA_COLOR_NONE;
     const HRESULT borderResult = DwmSetWindowAttribute(
         nativeHandle, DWMWA_BORDER_COLOR, &noBorder, sizeof(noBorder));
     if (FAILED(borderResult))
-        std::cerr << "Failed to hide the Windows window border (HRESULT 0x"
+    {
+        std::cerr << "DWM border color is unavailable (HRESULT 0x"
                   << std::hex << borderResult << std::dec << ")\n";
+        const DWMNCRENDERINGPOLICY policy = DWMNCRP_DISABLED;
+        const HRESULT policyResult = DwmSetWindowAttribute(
+            nativeHandle, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
+        if (FAILED(policyResult))
+            std::cerr << "Failed to disable DWM non-client rendering (HRESULT 0x"
+                      << std::hex << policyResult << std::dec << ")\n";
+        if (!SetWindowSubclass(nativeHandle, SuppressNonClientBorder, 1, 0))
+            std::cerr << "Failed to install the non-client border fallback (error "
+                      << GetLastError() << ")\n";
+    }
+    if (!SetWindowPos(nativeHandle, nullptr, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                          SWP_NOACTIVATE | SWP_FRAMECHANGED))
+        std::cerr << "Failed to refresh the Windows window frame (error "
+                  << GetLastError() << ")\n";
+    if (!RedrawWindow(nativeHandle, nullptr, nullptr,
+                      RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW))
+        std::cerr << "Failed to redraw the Windows window frame (error "
+                  << GetLastError() << ")\n";
 #endif
 
     glfwMakeContextCurrent(m_Handle);

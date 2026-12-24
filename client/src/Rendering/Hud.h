@@ -76,6 +76,8 @@ public:
 
     bool IsValid() const { return m_Shader.IsValid(); }
 
+    void SetVerticalOffset(float offset) { m_VerticalOffset = offset; }
+
     // Start drawing 2D things on top of the screen
     void Begin(int width, int height)
     {
@@ -198,7 +200,7 @@ public:
             const float scale = stbtt_ScaleForPixelHeight(&m_Font, height);
             int ascent = 0, descent = 0, lineGap = 0;
             stbtt_GetFontVMetrics(&m_Font, &ascent, &descent, &lineGap);
-            const float baseline = y + ascent * scale;
+            const float baseline = y + m_VerticalOffset + ascent * scale;
             float cursor = x;
             m_TextVertices.clear();
             m_TextVertices.reserve(text.size() * 240);
@@ -423,7 +425,7 @@ private:
             m_Shader.SetFloat("rectRotation", rotation);
             m_CurrentRotation = rotation;
         }
-        m_Shader.SetVec3("rectPos", glm::vec3(x, y, 0.0f));
+        m_Shader.SetVec3("rectPos", glm::vec3(x, y + m_VerticalOffset, 0.0f));
         m_Shader.SetVec3("rectSize", glm::vec3(w, h, 0.0f));
         m_Shader.SetVec3("color", color);
         m_Shader.SetFloat("alpha", alpha);
@@ -437,6 +439,7 @@ private:
     unsigned int m_TextVBO = 0;
     int m_Width = 1;
     int m_Height = 1;
+    float m_VerticalOffset = 0.0f;
     std::vector<unsigned char> m_FontData;
     mutable std::vector<float> m_TextVertices;
     stbtt_fontinfo m_Font{};
