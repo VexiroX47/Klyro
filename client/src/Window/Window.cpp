@@ -17,19 +17,45 @@
 
 namespace
 {
-LRESULT CALLBACK SuppressNonClientBorder(HWND handle, UINT message, WPARAM wParam,
-                                         LPARAM lParam, UINT_PTR subclassId,
-                                         DWORD_PTR)
+LRESULT CALLBACK CustomFrameProc(HWND handle, UINT message, WPARAM wParam,
+                                 LPARAM lParam, UINT_PTR subclassId,
+                                 DWORD_PTR suppressBorder)
 {
-    if (message == WM_NCPAINT)
+    // Removing WS_CAPTION leaves the top sizing frame, which Windows paints as a
+    // white strip. Let the client area cover it. Maximized windows keep the
+    // default inset, otherwise the title bar would end up off screen.
+    if (message == WM_NCCALCSIZE && wParam == TRUE && !IsZoomed(handle))
+    {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+        const LONG top = params->rgrc[0].top;
+        const LRESULT result = DefSubclassProc(handle, message, wParam, lParam);
+        params->rgrc[0].top = top;
+        return result;
+    }
+    // The top edge is now client area, so report it as a resize handle ourselves.
+    if (message == WM_NCHITTEST && !IsZoomed(handle))
+    {
+        const LRESULT hit = DefSubclassProc(handle, message, wParam, lParam);
+        RECT bounds{};
+        if (!GetWindowRect(handle, &bounds))
+            return hit;
+        const int y = static_cast<short>(HIWORD(lParam));
+        const int border = GetSystemMetrics(SM_CYSIZEFRAME) +
+                           GetSystemMetrics(SM_CXPADDEDBORDER);
+        if (y >= bounds.top + border)
+            return hit;
+        if (hit == HTLEFT)
+            return HTTOPLEFT;
+        if (hit == HTRIGHT)
+            return HTTOPRIGHT;
+        return hit == HTCLIENT ? HTTOP : hit;
+    }
+    if (suppressBorder && message == WM_NCPAINT)
         return 0;
-    if (message == WM_NCACTIVATE)
+    if (suppressBorder && message == WM_NCACTIVATE)
         return TRUE;
     if (message == WM_NCDESTROY)
-    {
-        RemoveWindowSubclass(handle, SuppressNonClientBorder, subclassId);
-        return DefSubclassProc(handle, message, wParam, lParam);
-    }
+        RemoveWindowSubclass(handle, CustomFrameProc, subclassId);
     return DefSubclassProc(handle, message, wParam, lParam);
 }
 }
@@ -76,10 +102,11 @@ Window::Window(int width, int height, const char* title)
         if (FAILED(policyResult))
             std::cerr << "Failed to disable DWM non-client rendering (HRESULT 0x"
                       << std::hex << policyResult << std::dec << ")\n";
-        if (!SetWindowSubclass(nativeHandle, SuppressNonClientBorder, 1, 0))
-            std::cerr << "Failed to install the non-client border fallback (error "
-                      << GetLastError() << ")\n";
     }
+    // Installed before SWP_FRAMECHANGED so the frame is recalculated through it.
+    if (!SetWindowSubclass(nativeHandle, CustomFrameProc, 1, FAILED(borderResult)))
+        std::cerr << "Failed to install the custom frame handler (error "
+                  << GetLastError() << ")\n";
     if (!SetWindowPos(nativeHandle, nullptr, 0, 0, 0, 0,
                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                           SWP_NOACTIVATE | SWP_FRAMECHANGED))
