@@ -1367,18 +1367,27 @@ static int RunApp()
 
         const int screenWidth = window.GetWidth();
         const int screenHeight = window.GetHeight();
+        const float ui = static_cast<float>(screenHeight) / 720.0f;
+#ifdef _WIN32
+        const float chromeHeight = 38.0f * ui;
+#else
+        const float chromeHeight = 0.0f;
+#endif
 
         glm::vec2 mousePosition = window.GetMousePosition();
+        const glm::vec2 chromeMousePosition = mousePosition;
         glm::vec2 mouseDelta = window.GetMouseDelta();
         bool mouseDown = window.IsMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
         bool mousePressed = mouseDown && !mouseWasDown;
         mouseWasDown = mouseDown;
-        if (window.HandleChromeInput(mousePosition.x, mousePosition.y, mousePressed,
+        if (window.HandleChromeInput(chromeMousePosition.x, chromeMousePosition.y, mousePressed,
                                      mouseDown, screenWidth, screenHeight))
         {
             mousePressed = false;
             mouseDown = false;
         }
+        if (homeScreen)
+            mousePosition.y -= chromeHeight;
         if (gameLaunchPending)
             mousePressed = false;
         // --- Full-screen Studio: replaces the old Studio page ---
@@ -1473,7 +1482,8 @@ static int RunApp()
             }
 #ifdef _WIN32
             hud.Begin(screenWidth, screenHeight);
-            DrawWindowChrome(hud, mousePosition, screenWidth, screenHeight);
+            hud.SetVerticalOffset(0.0f);
+            DrawWindowChrome(hud, chromeMousePosition, screenWidth, screenHeight);
             hud.End();
 #endif
             window.SwapBuffers();
@@ -1481,12 +1491,6 @@ static int RunApp()
         }
 
         // --- In-game UI layout (everything scales with the window height) ---
-        const float ui = static_cast<float>(screenHeight) / 720.0f;
-#ifdef _WIN32
-        const float chromeHeight = 38.0f * ui;
-#else
-        const float chromeHeight = 0.0f;
-#endif
         const float btnSize = 42.0f * ui;
         const float btnGap = 8.0f * ui;
         const float btnY = chromeHeight + 12.0f * ui;
@@ -2416,7 +2420,7 @@ static int RunApp()
             mousePressed = false;
         }
 
-        const float topbarHeight = chromeHeight + 66.0f * ui;
+        const float topbarHeight = 66.0f * ui;
         const float sidebarWidth = std::min(
             236.0f * ui, static_cast<float>(screenWidth) * 0.28f);
         const float contentMargin = 26.0f * ui;
@@ -2612,8 +2616,8 @@ static int RunApp()
 
         if (!authScreen && homeScreen && mousePressed)
         {
-            if (mousePosition.y >= chromeHeight + 12.0f * ui &&
-                mousePosition.y <= chromeHeight + 54.0f * ui)
+            if (mousePosition.y >= 12.0f * ui &&
+                mousePosition.y <= 54.0f * ui)
             {
                 if (mousePosition.x >= avatarButtonX &&
                     mousePosition.x <= avatarButtonX + 40.0f * ui)
@@ -3584,6 +3588,7 @@ static int RunApp()
         }
 
         // --- The in-game overlay, on top of everything ---
+        hud.SetVerticalOffset(homeScreen ? chromeHeight : 0.0f);
         hud.Begin(screenWidth, screenHeight);
         if (gameLaunchPending)
         {
@@ -4281,11 +4286,11 @@ static int RunApp()
             hud.Rect(0.0f, topbarHeight - 1.0f, static_cast<float>(screenWidth),
                      1.0f, glm::vec3(0.12f, 0.15f, 0.20f));
 
-            hud.Panel(18.0f * ui, chromeHeight + 11.0f * ui, 42.0f * ui, 42.0f * ui,
+            hud.Panel(18.0f * ui, 11.0f * ui, 42.0f * ui, 42.0f * ui,
                       glm::vec3(0.23f, 0.38f, 0.72f), 10.0f * ui);
-            hud.DrawTextCentered("K", 39.0f * ui, chromeHeight + 19.0f * ui, 23.0f * ui,
+            hud.DrawTextCentered("K", 39.0f * ui, 19.0f * ui, 23.0f * ui,
                                  glm::vec3(1.0f));
-            hud.DrawText("KLYRO", 70.0f * ui, chromeHeight + 19.0f * ui, 22.0f * ui,
+            hud.DrawText("KLYRO", 70.0f * ui, 19.0f * ui, 22.0f * ui,
                          glm::vec3(0.94f, 0.96f, 1.0f));
 
             const float searchX = sidebarWidth + 26.0f * ui;
@@ -4294,20 +4299,20 @@ static int RunApp()
                 std::min(460.0f * ui,
                          static_cast<float>(screenWidth) - searchX -
                              154.0f * ui));
-            hud.Panel(searchX, chromeHeight + 13.0f * ui, searchWidth, 38.0f * ui,
+            hud.Panel(searchX, 13.0f * ui, searchWidth, 38.0f * ui,
                       glm::vec3(0.08f, 0.105f, 0.15f), 9.0f * ui);
             hud.DrawText("Search games, creators, and more", searchX + 14.0f * ui,
-                         chromeHeight + 25.0f * ui, 13.0f * ui, glm::vec3(0.50f, 0.56f, 0.66f));
+                         25.0f * ui, 13.0f * ui, glm::vec3(0.50f, 0.56f, 0.66f));
 
-            hud.Panel(notificationButtonX, chromeHeight + 13.0f * ui, 36.0f * ui, 38.0f * ui,
+            hud.Panel(notificationButtonX, 13.0f * ui, 36.0f * ui, 38.0f * ui,
                       glm::vec3(0.08f, 0.105f, 0.15f), 9.0f * ui);
             hud.DrawTextCentered("!", notificationButtonX + 18.0f * ui,
-                                 chromeHeight + 23.0f * ui, 17.0f * ui,
+                                 23.0f * ui, 17.0f * ui,
                                  glm::vec3(0.72f, 0.78f, 0.88f));
-            hud.Panel(avatarButtonX, chromeHeight + 12.0f * ui, 40.0f * ui, 40.0f * ui,
+            hud.Panel(avatarButtonX, 12.0f * ui, 40.0f * ui, 40.0f * ui,
                       glm::vec3(0.23f, 0.38f, 0.72f), 20.0f * ui);
             hud.DrawTextCentered("U", avatarButtonX + 20.0f * ui,
-                                 chromeHeight + 23.0f * ui, 15.0f * ui, glm::vec3(1.0f));
+                                 23.0f * ui, 15.0f * ui, glm::vec3(1.0f));
 
             hud.Rect(0.0f, topbarHeight, sidebarWidth,
                      static_cast<float>(screenHeight) - topbarHeight,
@@ -5463,8 +5468,9 @@ static int RunApp()
         }
 #endif
 
+        hud.SetVerticalOffset(0.0f);
 #ifdef _WIN32
-        DrawWindowChrome(hud, mousePosition, screenWidth, screenHeight);
+        DrawWindowChrome(hud, chromeMousePosition, screenWidth, screenHeight);
 #endif
 
         hud.End();
